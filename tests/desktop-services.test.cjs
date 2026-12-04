@@ -104,7 +104,7 @@ test("SMB and UNC paths are rejected for every configured working folder", t => 
   assert.throws(() => store.setFolder("backup", "\\\\clinic-server\\backups"), /SMB\/UNC/);
 });
 
-test("previously imported appointment sources can be reopened for safe reprocessing", t => {
+test("previously imported appointment sources can be reopened for safe reprocessing", async t => {
   const root = makeTemp("doctor-app-reprocess-");
   const store = new ConfigStore({ userDataDir: path.join(root, "config"), documentsDir: path.join(root, "documents") });
   store.setWorkspaceRoot(path.join(root, "workspace"));
@@ -134,11 +134,39 @@ test("previously imported appointment sources can be reopened for safe reprocess
   database.finishImportBatch(batchId, { loaded: 2 });
 
   const files = new FileService({ configStore: store, database });
-  const result = files.listImportedSources("naznach");
+  const result = await files.listImportedSources("naznach");
   assert.equal(result.files.length, 1);
   assert.equal(result.files[0].path, path.resolve(existingPath));
   assert.deepEqual(result.missing, [path.resolve(missingPath)]);
-  assert.equal(files.readInputFile(existingPath).length > 0, true);
+  assert.equal((await files.readInputFile(existingPath)).toString(), "legacy-xls");
+});
+
+test("selecting input files defers reading their contents and folder scans still identify imported reports", async t => {
+  const root = makeTemp("doctor-app-input-");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const incoming = path.join(root, "incoming");
+  fs.mkdirSync(incoming);
+  const previous = path.join(incoming, "previous.xls");
+  const fresh = path.join(incoming, "fresh.zip");
+  const oldContents = "previous export";
+  fs.writeFileSync(previous, oldContents);
+  fs.writeFileSync(fresh, "new export");
+  const knownHash = require("node:crypto").createHash("sha256").update(oldContents).digest("hex");
+  const lookedUp = [];
+  const files = new FileService({
+    configStore: { publicConfig: () => ({ inputDir: incoming }) },
+    database: { hasSuccessfulSource: hash => { lookedUp.push(hash); return hash === knownHash; } },
+  });
+
+  const selected = await files.describeSelected([previous, fresh]);
+  assert.deepEqual(selected.map(file => file.name), ["previous.xls", "fresh.zip"]);
+  assert.ok(selected.every(file => !("sha256" in file)));
+  assert.deepEqual(lookedUp, []);
+  const scanned = await files.scanInputFolder();
+  assert.deepEqual(scanned.map(file => [file.name, file.imported]), [["fresh.zip", false], ["previous.xls", true]]);
+  assert.equal(lookedUp.length, 2);
+  fs.writeFileSync(fresh, "updated export");
+  assert.equal((await files.readInputFile(fresh)).toString(), "updated export");
 });
 
 test("PDF publishing replaces the current set and archives stale files", t => {

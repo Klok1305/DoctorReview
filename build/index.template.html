@@ -44,7 +44,7 @@
     Поддерживаются отчёты: <b>выработка</b> и <b>возвращаемость пациентов и КБ</b> (по врачу),
     <b>возвращаемость первички</b>, <b>пациенты по врачам с источником и первичностью</b>, <b>простой сотрудников</b>, <b>собственная запись в 1С</b> (общие).
     Тип отчёта, врач и период определяются автоматически по содержимому — имена файлов не важны.
-    После загрузки приложение подготовит и сохранит готовые расчёты для быстрого открытия отчётов. Ход обработки показан ниже.
+    Добавьте все партии, затем нажмите «Обработать выгрузки». После обработки расчёты будут сохранены для быстрого открытия отчётов.
   </div>
   <div class="dropzone" id="dropzone">
     <div class="big">Перетащите сюда файлы, папку или ZIP-архив с выгрузками</div>
@@ -59,6 +59,11 @@
   </div>
   <input type="file" id="fileInput" multiple accept=".xls,.xlsx,.json,.zip" class="hidden">
   <input type="file" id="dirInput" webkitdirectory class="hidden">
+  <div class="toolbar" style="margin-top:14px">
+    <button class="btn primary" id="btnProcessImports" type="button" disabled>Обработать выгрузки</button>
+    <span class="small muted" id="pendingImportStatus" role="status" aria-live="polite">Очередь пуста</span>
+    <button class="btn mini hidden" id="btnClearPendingImports" type="button" disabled>Очистить очередь</button>
+  </div>
   <div class="toolbar" style="margin-top:14px">
     <button class="btn primary" id="btnSaveSession" title="Зафиксировать текущее состояние рабочей базы со всеми изменениями этой сессии">💾 Сохранить изменения</button>
     <span class="small muted" id="sessionSaveStatus" role="status" aria-live="polite"></span>
@@ -75,7 +80,7 @@
         <div class="small muted" id="desktopAppVersion"></div>
       </div>
       <div class="flex">
-        <button class="btn primary" id="btnScanInput">▶ Обработать новые выгрузки</button>
+        <button class="btn" id="btnScanInput" type="button">Добавить из входящей папки</button>
       </div>
     </div>
     <details class="page-block page-block-nested" id="workspacePathsDetails" data-page-block="data.paths">

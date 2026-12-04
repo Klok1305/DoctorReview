@@ -444,8 +444,7 @@ details > summary { outline: none; }
   background: var(--card);
 }
 .dropzone.dragover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.dropzone[aria-busy="true"] { opacity: .65; cursor: wait; pointer-events: none; }
-.dropzone[aria-busy="true"] #btnCancelImport { pointer-events: auto; }
+.dropzone[aria-busy="true"] { opacity: .65; cursor: wait; }
 #importProgressBar { width: min(100%, 360px); accent-color: var(--accent); }
 .dropzone .big { font-size: 16px; font-weight: 600; color: var(--ink); margin-bottom: 6px; }
 table.data {
@@ -1460,7 +1459,7 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
     Поддерживаются отчёты: <b>выработка</b> и <b>возвращаемость пациентов и КБ</b> (по врачу),
     <b>возвращаемость первички</b>, <b>пациенты по врачам с источником и первичностью</b>, <b>простой сотрудников</b>, <b>собственная запись в 1С</b> (общие).
     Тип отчёта, врач и период определяются автоматически по содержимому — имена файлов не важны.
-    После загрузки приложение подготовит и сохранит готовые расчёты для быстрого открытия отчётов. Ход обработки показан ниже.
+    Добавьте все партии, затем нажмите «Обработать выгрузки». После обработки расчёты будут сохранены для быстрого открытия отчётов.
   </div>
   <div class="dropzone" id="dropzone">
     <div class="big">Перетащите сюда файлы, папку или ZIP-архив с выгрузками</div>
@@ -1475,6 +1474,11 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
   </div>
   <input type="file" id="fileInput" multiple accept=".xls,.xlsx,.json,.zip" class="hidden">
   <input type="file" id="dirInput" webkitdirectory class="hidden">
+  <div class="toolbar" style="margin-top:14px">
+    <button class="btn primary" id="btnProcessImports" type="button" disabled>Обработать выгрузки</button>
+    <span class="small muted" id="pendingImportStatus" role="status" aria-live="polite">Очередь пуста</span>
+    <button class="btn mini hidden" id="btnClearPendingImports" type="button" disabled>Очистить очередь</button>
+  </div>
   <div class="toolbar" style="margin-top:14px">
     <button class="btn primary" id="btnSaveSession" title="Зафиксировать текущее состояние рабочей базы со всеми изменениями этой сессии">💾 Сохранить изменения</button>
     <span class="small muted" id="sessionSaveStatus" role="status" aria-live="polite"></span>
@@ -1491,7 +1495,7 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
         <div class="small muted" id="desktopAppVersion"></div>
       </div>
       <div class="flex">
-        <button class="btn primary" id="btnScanInput">▶ Обработать новые выгрузки</button>
+        <button class="btn" id="btnScanInput" type="button">Добавить из входящей папки</button>
       </div>
     </div>
     <details class="page-block page-block-nested" id="workspacePathsDetails" data-page-block="data.paths">
@@ -5314,15 +5318,18 @@ async function processFile(file, options = {}) {
 }
 
 /* ---------- ZIP и папки ---------- */
-async function expandZips(fileList) {
+async function expandZips(fileList, archives) {
   const out = [];
   for (const f of [...fileList]) {
+    if (fileImportCancelRequested) break;
     if (/\.zip$/i.test(f.name)) {
       try {
         loadBundledLibrary("lib-jszip", "JSZip");
         if (DESKTOP_API) await ensureDesktopFileSource(f);
         const zip = await JSZip.loadAsync(await f.arrayBuffer());
+        const extractedFiles = [];
         for (const [path, entry] of Object.entries(zip.files)) {
+          if (fileImportCancelRequested) return out;
           if (entry.dir) continue;
           if (!/\.(xls|xlsx|json)$/i.test(path)) continue;
           const blob = await entry.async("blob");
@@ -5341,8 +5348,10 @@ async function expandZips(fileList) {
               configurable: true,
             });
           }
-          out.push(extracted);
+          extractedFiles.push(extracted);
         }
+        archives?.set(f, extractedFiles);
+        for (const extracted of extractedFiles) out.push(extracted);
       } catch (e) {
         toast("Не удалось открыть архив " + f.name + ": " + e.message, true);
       }
@@ -5363,7 +5372,7 @@ async function ensureDesktopFileSource(file) {
   if (!DESKTOP_API) return null;
   if (file.__source && file.__source.sha256) return file.__source;
   const source = {
-    path: null,
+    path: file.__source?.path || null,
     name: file.name,
     size: file.size,
     modifiedAt: file.lastModified ? new Date(file.lastModified).toISOString() : null,
@@ -5442,7 +5451,7 @@ async function handleFiles(fileList, options = {}) {
   fileImportInProgress = true;
   fileImportCancelRequested = false;
   if (typeof cancelSpecializationPreparation === "function") cancelSpecializationPreparation();
-  const controlIds = ["btnPickFiles", "btnPickDir", "btnScanInput", "btnReprocessAppointments", "btnReprocessPrimaryReturn"];
+  const controlIds = ["btnPickFiles", "btnPickDir", "btnScanInput", "btnProcessImports", "btnClearPendingImports", "btnReprocessAppointments", "btnReprocessPrimaryReturn"];
   const controls = controlIds.map(id => document.getElementById(id)).filter(Boolean);
   const previousDisabled = controls.map(control => control.disabled);
   controls.forEach(control => { control.disabled = true; });
@@ -5452,7 +5461,9 @@ async function handleFiles(fileList, options = {}) {
   if (cancelButton) cancelButton.classList.remove("hidden");
   setFileImportProgress("Подготавливаем файлы…");
   try {
-    return await handleFilesBatch(fileList, options);
+    const files = typeof fileList === "function" ? await fileList() : fileList;
+    if (files.length && !fileImportCancelRequested) return await handleFilesBatch(files, options);
+    return null;
   } catch (error) {
     console.error("file import failed", error);
     toast("Импорт не завершён: " + error.message, true);
@@ -5464,26 +5475,46 @@ async function handleFiles(fileList, options = {}) {
     setFileImportProgress("");
     fileImportInProgress = false;
     fileImportCancelRequested = false;
+    if (typeof renderPendingImports === "function") renderPendingImports();
     renderAll();
   }
 }
 
 async function handleFilesBatch(fileList, options = {}) {
-  const expanded = await expandZips(fileList);
+  const archives = new Map();
+  const expanded = await expandZips(fileList, archives);
+  if (fileImportCancelRequested) return;
   let files = expanded.filter(f => /\.(xls|xlsx)$/i.test(f.name));
   const jsons = expanded.filter(f => /\.json$/i.test(f.name));
+  const archiveByMember = new Map();
+  if (options.onFileHandled) {
+    for (const [archive, members] of archives) {
+      const reports = members.filter(file => /\.(xls|xlsx)$/i.test(file.name));
+      const state = { file: archive, remaining: reports.length };
+      if (!state.remaining) options.onFileHandled(archive);
+      for (const report of reports) archiveByMember.set(report, state);
+    }
+  }
+  const markHandled = file => {
+    const archive = archiveByMember.get(file);
+    if (!archive || --archive.remaining === 0) options.onFileHandled?.(archive ? archive.file : file);
+  };
   if (jsons.length === 1 && !files.length) { importDBFile(jsons[0]); return; }
   if (!files.length) { toast("Не найдено файлов .xls/.xlsx (в папках и архивах — тоже)", true); return; }
   let duplicateSkipped = 0;
   if (DESKTOP_API) {
     const unique = [];
     for (const file of files) {
+      if (fileImportCancelRequested) return;
       const source = await ensureDesktopFileSource(file);
-      if (!options.forceReimport && !file.__forceReimport && await DESKTOP_API.hasImportedSource(source.sha256)) duplicateSkipped++;
-      else unique.push(file);
+      if (!options.forceReimport && !file.__forceReimport && await DESKTOP_API.hasImportedSource(source.sha256)) {
+        duplicateSkipped++;
+        markHandled(file);
+      } else unique.push(file);
     }
     files = unique;
   }
+  if (fileImportCancelRequested) return;
   if (!files.length) {
     toast(`Новых файлов нет. Уже обработано ранее: ${duplicateSkipped}`);
     return;
@@ -5567,6 +5598,7 @@ async function handleFilesBatch(fileList, options = {}) {
       unprocessed = files.length - index - 1;
       break;
     }
+    markHandled(f);
     await yieldImportEvents();
   }
   if (DESKTOP_API) {
@@ -5602,7 +5634,6 @@ async function handleFilesBatch(fileList, options = {}) {
       }
     }
   }
-  renderAll();
   const summary = `Обработано файлов: ${files.length - unprocessed}. Загружено: ${ok}` + (skipped ? `, пропущено: ${skipped}` : "") + (err ? `, с ошибками: ${err}` : "") + (unprocessed ? `. Импорт остановлен; осталось файлов: ${unprocessed}` : "");
   toast(options.summaryLabel ? `${options.summaryLabel}. ${summary}` : summary, err > 0);
   return { files: files.length, loaded: ok, errors: err, skipped, unprocessed };
@@ -8905,47 +8936,98 @@ function renderUpdateStatus(status) {
   }
 }
 
-async function desktopDescriptorsToFiles(descriptors, includeImported = false) {
-  const files = [];
-  let alreadyImported = 0;
-  for (const descriptor of descriptors || []) {
-    if (descriptor.imported && !includeImported) { alreadyImported++; continue; }
-    const raw = await DESKTOP_API.readInputFile(descriptor.path);
-    const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw && raw.data ? raw.data : raw);
-    const file = new File([bytes], descriptor.name, { lastModified: descriptor.modifiedAt ? Date.parse(descriptor.modifiedAt) : Date.now() });
-    Object.defineProperty(file, "__source", { value: descriptor, configurable: true });
-    if (descriptor.imported && includeImported) Object.defineProperty(file, "__forceReimport", { value: true, configurable: true });
-    files.push(file);
+const pendingImportFiles = new Map();
+let pendingImportSelections = 0;
+
+function renderPendingImports() {
+  const count = pendingImportFiles.size;
+  document.getElementById("pendingImportStatus").textContent = pendingImportSelections
+    ? "Добавляем файлы…"
+    : count ? `Выгрузки ждут обработки: ${count}` : "Очередь пуста";
+  const disabled = !count || fileImportInProgress || pendingImportSelections > 0;
+  document.getElementById("btnProcessImports").disabled = disabled;
+  const clear = document.getElementById("btnClearPendingImports");
+  clear.disabled = disabled;
+  clear.classList.toggle("hidden", !count);
+}
+
+async function queueImportSelection(select, forceReimport = false) {
+  if (fileImportInProgress) return;
+  pendingImportSelections++;
+  renderPendingImports();
+  try {
+    const sources = await select();
+    const reports = sources.filter(source => /\.(xls|xlsx|zip)$/i.test(source.name));
+    if (!reports.length && sources.length === 1 && /\.json$/i.test(sources[0].name)) {
+      importDBFile(sources[0]);
+      return;
+    }
+    if (!reports.length && sources.length) toast("Не найдено выгрузок .xls, .xlsx или .zip", true);
+    for (const source of reports) {
+      const key = source.path ? source.path.toLocaleLowerCase("ru-RU") : source;
+      pendingImportFiles.set(key, {
+        source,
+        forceReimport: forceReimport || pendingImportFiles.get(key)?.forceReimport,
+      });
+    }
+  } catch (error) {
+    toast("Не удалось добавить выгрузки: " + error.message, true);
+  } finally {
+    pendingImportSelections--;
+    renderPendingImports();
   }
-  if (alreadyImported) toast(`Ранее обработанные файлы пропущены: ${alreadyImported}`);
+}
+
+async function desktopInputFile(descriptor, forceReimport) {
+  const raw = await DESKTOP_API.readInputFile(descriptor.path);
+  const bytes = raw instanceof Uint8Array ? raw : new Uint8Array(raw && raw.data ? raw.data : raw);
+  const file = new File([bytes], descriptor.name, { lastModified: Date.parse(descriptor.modifiedAt) });
+  Object.defineProperty(file, "__source", { value: { path: descriptor.path }, configurable: true });
+  if (forceReimport) Object.defineProperty(file, "__forceReimport", { value: true });
+  return file;
+}
+
+async function desktopDescriptorsToFiles(descriptors, forceReimport) {
+  const files = [];
+  for (const descriptor of descriptors) files.push(await desktopInputFile(descriptor, forceReimport));
   return files;
 }
 
-async function desktopPickInputFiles() {
-  try {
-    const descriptors = await DESKTOP_API.pickInputFiles();
-    const files = await desktopDescriptorsToFiles(descriptors, true);
-    if (files.length) await handleFiles(files);
-  } catch (error) {
-    toast("Не удалось открыть файлы: " + error.message, true);
-  }
+async function processPendingImports() {
+  if (!pendingImportFiles.size || pendingImportSelections || fileImportInProgress) return;
+  const keys = new Map();
+  const readErrors = [];
+  await handleFiles(async () => {
+    const files = [];
+    for (const [key, { source, forceReimport }] of pendingImportFiles) {
+      if (fileImportCancelRequested) break;
+      try {
+        const file = source.path ? await desktopInputFile(source, forceReimport) : source;
+        files.push(file);
+        keys.set(file, key);
+      } catch (error) {
+        readErrors.push(`${source.name}: ${error.message}`);
+      }
+    }
+    return files;
+  }, {
+    onFileHandled(file) { pendingImportFiles.delete(keys.get(file)); },
+  });
+  if (readErrors.length) toast(`Не удалось прочитать выгрузки (${readErrors.length}). ${readErrors[0]}`, true);
 }
 
-async function desktopScanInput() {
-  const button = document.getElementById("btnScanInput");
-  const old = button ? button.textContent : "";
-  if (button) { button.disabled = true; button.textContent = "⏳ Проверяю папку…"; }
-  try {
+function desktopPickInputFiles() {
+  return queueImportSelection(() => DESKTOP_API.pickInputFiles(), true);
+}
+
+function desktopScanInput() {
+  return queueImportSelection(async () => {
     const descriptors = await DESKTOP_API.scanInputFolder();
-    const files = await desktopDescriptorsToFiles(descriptors);
+    const files = descriptors.filter(descriptor => !descriptor.imported);
     if (!descriptors.length) toast("Во входной папке нет файлов .xls, .xlsx или .zip", true);
     else if (!files.length) toast("Новых выгрузок нет — все файлы уже обработаны");
-    else await handleFiles(files);
-  } catch (error) {
-    toast("Ошибка проверки входной папки: " + error.message, true);
-  } finally {
-    if (button) { button.disabled = false; button.textContent = old; }
-  }
+    return files;
+  });
 }
 
 async function desktopReprocessAppointments() {
@@ -16304,24 +16386,27 @@ async function initApp() {
   const fi = document.getElementById("fileInput");
   const di = document.getElementById("dirInput");
   dz.addEventListener("click", e => {
-    if (e.target.tagName !== "BUTTON") {
+    if (!fileImportInProgress && e.target.tagName !== "BUTTON") {
       if (DESKTOP_API) desktopPickInputFiles(); else fi.click();
     }
   });
   document.getElementById("btnPickFiles").addEventListener("click", () => DESKTOP_API ? desktopPickInputFiles() : fi.click());
   document.getElementById("btnCancelImport").addEventListener("click", cancelFileImport);
+  document.getElementById("btnProcessImports").addEventListener("click", processPendingImports);
+  document.getElementById("btnClearPendingImports").addEventListener("click", () => {
+    pendingImportFiles.clear();
+    renderPendingImports();
+  });
   document.getElementById("btnPickDir").addEventListener("click", async () => {
     if (!DESKTOP_API) { di.click(); return; }
     if (await desktopChooseFolder("input")) await desktopScanInput();
   });
-  fi.addEventListener("change", () => { handleFiles(fi.files); fi.value = ""; });
-  di.addEventListener("change", () => { handleFiles(di.files); di.value = ""; });
+  fi.addEventListener("change", () => { queueImportSelection(() => [...fi.files]); fi.value = ""; });
+  di.addEventListener("change", () => { queueImportSelection(() => [...di.files]); di.value = ""; });
   ["dragover", "dragenter"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.add("dragover"); }));
   ["dragleave", "drop"].forEach(ev => dz.addEventListener(ev, e => { e.preventDefault(); dz.classList.remove("dragover"); }));
   dz.addEventListener("drop", e => {
-    filesFromDataTransfer(e.dataTransfer)
-      .then(files => handleFiles(files))
-      .catch(error => toast("Не удалось прочитать перетащенные файлы: " + error.message, true));
+    queueImportSelection(() => filesFromDataTransfer(e.dataTransfer));
   });
   document.getElementById("departmentMonth").addEventListener("change", e => { UI.departmentMonth = e.target.value; renderDepartment(); });
   document.getElementById("departmentFilter").addEventListener("change", e => { UI.departmentFilter = e.target.value; renderDepartment(); });

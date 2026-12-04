@@ -7,19 +7,9 @@ const path = require("node:path");
 const INPUT_EXTENSIONS = new Set([".xls", ".xlsx", ".zip"]);
 const EXPORT_EXTENSIONS = new Set([".pdf", ".xlsx", ".txt", ".json"]);
 
-function sha256File(filePath) {
+async function sha256File(filePath) {
   const hash = crypto.createHash("sha256");
-  const fd = fs.openSync(filePath, "r");
-  const buffer = Buffer.allocUnsafe(1024 * 1024);
-  try {
-    let bytesRead;
-    do {
-      bytesRead = fs.readSync(fd, buffer, 0, buffer.length, null);
-      if (bytesRead) hash.update(buffer.subarray(0, bytesRead));
-    } while (bytesRead);
-  } finally {
-    fs.closeSync(fd);
-  }
+  for await (const chunk of fs.createReadStream(filePath)) hash.update(chunk);
   return hash.digest("hex");
 }
 
@@ -102,61 +92,71 @@ class FileService {
     this.batches = new Map();
   }
 
-  #descriptor(filePath) {
+  async #descriptor(filePath, checkImported = false) {
     const fullPath = path.resolve(filePath);
-    const stat = fs.statSync(fullPath);
-    const sha256 = sha256File(fullPath);
+    if (!INPUT_EXTENSIONS.has(path.extname(fullPath).toLowerCase())) return null;
+    const stat = await fs.promises.stat(fullPath);
+    if (!stat.isFile()) return null;
     this.allowedInputPaths.add(fullPath.toLocaleLowerCase("ru-RU"));
-    return {
+    const descriptor = {
       path: fullPath,
       name: path.basename(fullPath),
       size: stat.size,
       modifiedAt: stat.mtime.toISOString(),
-      sha256,
-      imported: this.database.hasSuccessfulSource(sha256),
     };
+    if (checkImported) {
+      descriptor.sha256 = await sha256File(fullPath);
+      descriptor.imported = this.database.hasSuccessfulSource(descriptor.sha256);
+    }
+    return descriptor;
   }
 
-  describeSelected(paths) {
-    return paths
-      .map(filePath => path.resolve(filePath))
-      .filter(filePath => {
-        try {
-          return fs.statSync(filePath).isFile() && INPUT_EXTENSIONS.has(path.extname(filePath).toLowerCase());
-        } catch (_) {
-          return false;
-        }
-      })
-      .map(filePath => this.#descriptor(filePath));
+  async describeSelected(paths) {
+    const descriptors = [];
+    for (const filePath of paths) {
+      try {
+        const descriptor = await this.#descriptor(filePath);
+        if (descriptor) descriptors.push(descriptor);
+      } catch (_) {
+        continue;
+      }
+    }
+    return descriptors;
   }
 
-  scanInputFolder() {
+  async scanInputFolder() {
     const root = this.configStore.publicConfig().inputDir;
     const found = [];
-    const walk = directory => {
-      const entries = fs.readdirSync(directory, { withFileTypes: true });
+    const walk = async directory => {
+      const entries = await fs.promises.readdir(directory, { withFileTypes: true });
       for (const entry of entries) {
         const fullPath = path.join(directory, entry.name);
         if (entry.isSymbolicLink()) continue;
-        if (entry.isDirectory()) walk(fullPath);
+        if (entry.isDirectory()) await walk(fullPath);
         else if (entry.isFile() && INPUT_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) found.push(fullPath);
       }
     };
-    walk(root);
-    return found.sort((a, b) => a.localeCompare(b, "ru-RU")).map(filePath => this.#descriptor(filePath));
+    await walk(root);
+    const descriptors = [];
+    for (const filePath of found.sort((a, b) => a.localeCompare(b, "ru-RU"))) {
+      try {
+        const descriptor = await this.#descriptor(filePath, true);
+        if (descriptor) descriptors.push(descriptor);
+      } catch (error) {
+        if (error.code !== "ENOENT") throw error;
+      }
+    }
+    return descriptors;
   }
 
-  listImportedSources(reportType) {
+  async listImportedSources(reportType) {
     const descriptors = [];
     const missing = [];
     for (const sourcePath of this.database.listImportedSourcePaths(reportType)) {
       try {
-        const stat = fs.statSync(sourcePath);
-        if (!stat.isFile() || !INPUT_EXTENSIONS.has(path.extname(sourcePath).toLowerCase())) {
-          missing.push(sourcePath);
-          continue;
-        }
-        descriptors.push(this.#descriptor(sourcePath));
+        const descriptor = await this.#descriptor(sourcePath, true);
+        if (descriptor) descriptors.push(descriptor);
+        else missing.push(sourcePath);
       } catch (_) {
         missing.push(sourcePath);
       }
@@ -170,7 +170,7 @@ class FileService {
     const allowed = this.allowedInputPaths.has(fullPath.toLocaleLowerCase("ru-RU")) || isPathInside(fullPath, config.inputDir);
     if (!allowed) throw new Error("Файл не был выбран пользователем и находится вне входной папки");
     if (!INPUT_EXTENSIONS.has(path.extname(fullPath).toLowerCase())) throw new Error("Неподдерживаемый тип входного файла");
-    return fs.readFileSync(fullPath);
+    return fs.promises.readFile(fullPath);
   }
 
   beginExportBatch({ month, kind = "pdf", requestedFiles = 0 }) {

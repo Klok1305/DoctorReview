@@ -993,15 +993,18 @@ async function processFile(file, options = {}) {
 }
 
 /* ---------- ZIP и папки ---------- */
-async function expandZips(fileList) {
+async function expandZips(fileList, archives) {
   const out = [];
   for (const f of [...fileList]) {
+    if (fileImportCancelRequested) break;
     if (/\.zip$/i.test(f.name)) {
       try {
         loadBundledLibrary("lib-jszip", "JSZip");
         if (DESKTOP_API) await ensureDesktopFileSource(f);
         const zip = await JSZip.loadAsync(await f.arrayBuffer());
+        const extractedFiles = [];
         for (const [path, entry] of Object.entries(zip.files)) {
+          if (fileImportCancelRequested) return out;
           if (entry.dir) continue;
           if (!/\.(xls|xlsx|json)$/i.test(path)) continue;
           const blob = await entry.async("blob");
@@ -1020,8 +1023,10 @@ async function expandZips(fileList) {
               configurable: true,
             });
           }
-          out.push(extracted);
+          extractedFiles.push(extracted);
         }
+        archives?.set(f, extractedFiles);
+        for (const extracted of extractedFiles) out.push(extracted);
       } catch (e) {
         toast("Не удалось открыть архив " + f.name + ": " + e.message, true);
       }
@@ -1042,7 +1047,7 @@ async function ensureDesktopFileSource(file) {
   if (!DESKTOP_API) return null;
   if (file.__source && file.__source.sha256) return file.__source;
   const source = {
-    path: null,
+    path: file.__source?.path || null,
     name: file.name,
     size: file.size,
     modifiedAt: file.lastModified ? new Date(file.lastModified).toISOString() : null,
@@ -1121,7 +1126,7 @@ async function handleFiles(fileList, options = {}) {
   fileImportInProgress = true;
   fileImportCancelRequested = false;
   if (typeof cancelSpecializationPreparation === "function") cancelSpecializationPreparation();
-  const controlIds = ["btnPickFiles", "btnPickDir", "btnScanInput", "btnReprocessAppointments", "btnReprocessPrimaryReturn"];
+  const controlIds = ["btnPickFiles", "btnPickDir", "btnScanInput", "btnProcessImports", "btnClearPendingImports", "btnReprocessAppointments", "btnReprocessPrimaryReturn"];
   const controls = controlIds.map(id => document.getElementById(id)).filter(Boolean);
   const previousDisabled = controls.map(control => control.disabled);
   controls.forEach(control => { control.disabled = true; });
@@ -1131,7 +1136,9 @@ async function handleFiles(fileList, options = {}) {
   if (cancelButton) cancelButton.classList.remove("hidden");
   setFileImportProgress("Подготавливаем файлы…");
   try {
-    return await handleFilesBatch(fileList, options);
+    const files = typeof fileList === "function" ? await fileList() : fileList;
+    if (files.length && !fileImportCancelRequested) return await handleFilesBatch(files, options);
+    return null;
   } catch (error) {
     console.error("file import failed", error);
     toast("Импорт не завершён: " + error.message, true);
@@ -1143,26 +1150,46 @@ async function handleFiles(fileList, options = {}) {
     setFileImportProgress("");
     fileImportInProgress = false;
     fileImportCancelRequested = false;
+    if (typeof renderPendingImports === "function") renderPendingImports();
     renderAll();
   }
 }
 
 async function handleFilesBatch(fileList, options = {}) {
-  const expanded = await expandZips(fileList);
+  const archives = new Map();
+  const expanded = await expandZips(fileList, archives);
+  if (fileImportCancelRequested) return;
   let files = expanded.filter(f => /\.(xls|xlsx)$/i.test(f.name));
   const jsons = expanded.filter(f => /\.json$/i.test(f.name));
+  const archiveByMember = new Map();
+  if (options.onFileHandled) {
+    for (const [archive, members] of archives) {
+      const reports = members.filter(file => /\.(xls|xlsx)$/i.test(file.name));
+      const state = { file: archive, remaining: reports.length };
+      if (!state.remaining) options.onFileHandled(archive);
+      for (const report of reports) archiveByMember.set(report, state);
+    }
+  }
+  const markHandled = file => {
+    const archive = archiveByMember.get(file);
+    if (!archive || --archive.remaining === 0) options.onFileHandled?.(archive ? archive.file : file);
+  };
   if (jsons.length === 1 && !files.length) { importDBFile(jsons[0]); return; }
   if (!files.length) { toast("Не найдено файлов .xls/.xlsx (в папках и архивах — тоже)", true); return; }
   let duplicateSkipped = 0;
   if (DESKTOP_API) {
     const unique = [];
     for (const file of files) {
+      if (fileImportCancelRequested) return;
       const source = await ensureDesktopFileSource(file);
-      if (!options.forceReimport && !file.__forceReimport && await DESKTOP_API.hasImportedSource(source.sha256)) duplicateSkipped++;
-      else unique.push(file);
+      if (!options.forceReimport && !file.__forceReimport && await DESKTOP_API.hasImportedSource(source.sha256)) {
+        duplicateSkipped++;
+        markHandled(file);
+      } else unique.push(file);
     }
     files = unique;
   }
+  if (fileImportCancelRequested) return;
   if (!files.length) {
     toast(`Новых файлов нет. Уже обработано ранее: ${duplicateSkipped}`);
     return;
@@ -1246,6 +1273,7 @@ async function handleFilesBatch(fileList, options = {}) {
       unprocessed = files.length - index - 1;
       break;
     }
+    markHandled(f);
     await yieldImportEvents();
   }
   if (DESKTOP_API) {
@@ -1281,7 +1309,6 @@ async function handleFilesBatch(fileList, options = {}) {
       }
     }
   }
-  renderAll();
   const summary = `Обработано файлов: ${files.length - unprocessed}. Загружено: ${ok}` + (skipped ? `, пропущено: ${skipped}` : "") + (err ? `, с ошибками: ${err}` : "") + (unprocessed ? `. Импорт остановлен; осталось файлов: ${unprocessed}` : "");
   toast(options.summaryLabel ? `${options.summaryLabel}. ${summary}` : summary, err > 0);
   return { files: files.length, loaded: ok, errors: err, skipped, unprocessed };

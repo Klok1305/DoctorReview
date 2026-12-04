@@ -435,8 +435,7 @@ details > summary { outline: none; }
   background: var(--card);
 }
 .dropzone.dragover { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.dropzone[aria-busy="true"] { opacity: .65; cursor: wait; pointer-events: none; }
-.dropzone[aria-busy="true"] #btnCancelImport { pointer-events: auto; }
+.dropzone[aria-busy="true"] { opacity: .65; cursor: wait; }
 #importProgressBar { width: min(100%, 360px); accent-color: var(--accent); }
 .dropzone .big { font-size: 16px; font-weight: 600; color: var(--ink); margin-bottom: 6px; }
 table.data {

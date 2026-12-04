@@ -2606,6 +2606,81 @@ test("dashboards exclude doctors without an individual work report", () => {
   assert.equal(plain.allPrimaryReturn.pct, 40);
 });
 
+test("multiple selections wait for a single manual import and unfinished files stay queued after cancellation", async () => {
+  const reads = [], parsed = [], records = [];
+  let backups = 0, preparations = 0, cancelAfterSave = false;
+  const chosen = { path: "C:/first.xlsx", name: "first.xlsx", modifiedAt: "2026-01-01T00:00:00.000Z" };
+  const scanned = { ...chosen, path: "C:/second.xlsx", name: "second.xlsx", sha256: "a".repeat(64) };
+  const context = createContext({ desktopAPI: {
+    pickInputFiles: async () => [chosen],
+    scanInputFolder: async () => [scanned, { ...scanned, path: "C:/old.xlsx", imported: true }],
+    readInputFile: async filePath => { reads.push(filePath); return Buffer.from(filePath); },
+    hasImportedSource: async () => false,
+    saveDatabase: async () => ({}),
+    beginImport: async () => { backups++; return { batchId: backups }; },
+    saveImport: async payload => {
+      records.push(...payload.records);
+      if (cancelAfterSave) {
+        cancelAfterSave = false;
+        vm.runInContext("cancelFileImport()", context);
+      }
+      return {};
+    },
+    finishImport: async () => {},
+  } });
+  const ui = fs.readFileSync(path.join(build, "app-ui.js"), "utf8");
+  vm.runInContext(ui.slice(ui.indexOf("const pendingImportFiles"), ui.indexOf("async function desktopReprocessAppointments")), context);
+  const controls = new Map();
+  context.document.getElementById = id => {
+    if (!controls.has(id)) controls.set(id, {
+      classList: { toggle() {}, add() {}, remove() {} },
+      setAttribute() {}, removeAttribute() {},
+    });
+    return controls.get(id);
+  };
+  context.JSZip = JSZip;
+  context.prepareAllReports = async () => { preparations++; return true; };
+  context.parseTestFile = file => {
+    parsed.push(file.name);
+    return { name: file.name, status: "загружено" };
+  };
+  vm.runInContext("renderAll = () => {}; toast = () => {}; processFile = parseTestFile;", context);
+  const archive = new JSZip();
+  archive.file("inside.xlsx", "synthetic report");
+  context.dropped = [new File([await archive.generateAsync({ type: "nodebuffer" })], "dropped.zip")];
+  await vm.runInContext("desktopPickInputFiles()", context);
+  await vm.runInContext("desktopScanInput()", context);
+  await vm.runInContext("queueImportSelection(() => dropped)", context);
+  assert.equal(controls.get("btnProcessImports").disabled, false);
+  assert.match(controls.get("pendingImportStatus").textContent, /ждут обработки: 3$/);
+  assert.deepEqual(reads, []);
+  assert.deepEqual(parsed, []);
+  assert.equal(backups, 0);
+  assert.equal(preparations, 0);
+
+  await vm.runInContext("processPendingImports()", context);
+  assert.deepEqual(reads, [chosen.path, scanned.path]);
+  assert.deepEqual(parsed, ["first.xlsx", "second.xlsx", "inside.xlsx"]);
+  assert.equal(backups, 1);
+  assert.equal(preparations, 1);
+  assert.equal(controls.get("btnProcessImports").disabled, true);
+  assert.equal(controls.get("pendingImportStatus").textContent, "Очередь пуста");
+  assert.equal(records[1].source.path, scanned.path);
+  assert.notEqual(records[1].source.sha256, scanned.sha256);
+  assert.equal(records.at(-1).log.status, "архив обработан");
+
+  await vm.runInContext("desktopPickInputFiles()", context);
+  await vm.runInContext("desktopScanInput()", context);
+  cancelAfterSave = true;
+  await vm.runInContext("processPendingImports()", context);
+  assert.deepEqual(parsed.slice(3), ["first.xlsx"]);
+  assert.equal(preparations, 1);
+  assert.match(controls.get("pendingImportStatus").textContent, /ждут обработки: 1$/);
+  await vm.runInContext("processPendingImports()", context);
+  assert.deepEqual(parsed.slice(3), ["first.xlsx", "second.xlsx"]);
+  assert.equal(controls.get("btnProcessImports").disabled, true);
+});
+
 test("ZIP import rolls back a failed file, defers autosave safely and resumes from committed sources", async t => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), "doctor-renderer-import-"));
   const database = new DatabaseService(path.join(temp, "data.sqlite"));

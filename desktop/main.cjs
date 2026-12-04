@@ -520,6 +520,23 @@ function createWindow() {
               const workerParsed = await readXlsxRows(new File([workerBytes], 'synthetic.xlsx'));
               const xlsxWorkerValid = parserTimerFired && workerParsed.rows[2][1] === 42
                 && workerParsed.rows[0][0].includes('Период:');
+              const processButton = document.getElementById('btnProcessImports');
+              const queueStatus = document.getElementById('pendingImportStatus');
+              const queueWasEmpty = processButton.disabled;
+              const importLogLength = DB.fileLog.length;
+              const selected = new DataTransfer();
+              selected.items.add(new File([workerBytes], 'selected.xlsx'));
+              const fileInput = document.getElementById('fileInput');
+              fileInput.files = selected.files;
+              fileInput.dispatchEvent(new Event('change'));
+              const dropped = new DataTransfer();
+              dropped.items.add(new File([workerBytes], 'dropped.xlsx'));
+              document.getElementById('dropzone').dispatchEvent(new DragEvent('drop', { dataTransfer: dropped, cancelable: true }));
+              await new Promise(resolve => setTimeout(resolve, 0));
+              const bothBatchesQueued = !processButton.disabled && queueStatus.textContent.endsWith('2')
+                && !fileImportInProgress && DB.fileLog.length === importLogLength;
+              document.getElementById('btnClearPendingImports').click();
+              const importQueueControlsValid = queueWasEmpty && bothBatchesQueued && processButton.disabled;
               DB.doctors = {
                 d1: {
                   name: 'Тестов Косметолог',
@@ -1309,6 +1326,7 @@ function createWindow() {
                 viewerRatingsValid,
                 doctorMetricSettings,
                 xlsxWorkerValid,
+                importQueueControlsValid,
                 xlsx: typeof XLSX !== 'undefined',
                 chart: typeof Chart !== 'undefined',
                 desktop: Boolean(window.desktopAPI)
@@ -1830,7 +1848,7 @@ function createWindow() {
         result.rendererErrors = smokeRendererErrors.slice();
         const passed = result.dataPage && result.optionalLibrariesDeferred && result.xlsx && result.chart && result.desktop
           && result.rendererErrors.length === 0
-          && (PDF_SMOKE_TEST || (result.pageBlockCollapseValid && result.exportSpacingValid && result.doctorGoalBlockOpens && result.headerUpdateControlsValid))
+          && (PDF_SMOKE_TEST || (result.pageBlockCollapseValid && result.exportSpacingValid && result.doctorGoalBlockOpens && result.headerUpdateControlsValid && result.importQueueControlsValid))
           && (PDF_SMOKE_TEST || (result.primaryReturnValuesValid && result.primaryPatientsValid && result.clientShareChartValid && result.viewerPrimaryPatientsValid && result.reputationReportsValid && result.reviewCountsValid && result.separateVectorChartsValid && result.departmentYearHeadersValid))
           && (PDF_SMOKE_TEST || (result.xlsxWorkerValid && result.crossClientGoldenValid && result.departmentPage && result.persistedReportPreparationValid && result.departmentCharts && result.departmentTotalValid && result.reportLeaderboardsValid && result.specializationSummaryValid && result.specializationPrimaryReturnHeaderValid && result.specializationFocusBlockValid && result.heatmapLayoutValid && result.doctorHeaderMetricsValid && result.doctorHeaderLayoutValid && result.clientBaseDynamicsValid && result.clientBaseButtonsValid && result.doctorGoalsSummaryValid && result.appointmentTablesCollapseValid && result.doctorSemanticSectionsValid && result.doctorReferralAverageDynamicsValid && result.dynamicConclusionValid && result.mirrorRevenueChartValid && result.interdisciplinaryFocus && result.viewerPatientRegisterValid && result.viewerChartsValid && result.viewerRatingsValid && result.doctorMetricSettings && result.commentWorkflowValid))
           && (!PDF_SMOKE_TEST || (result.pdfSelectionDialogValid && result.pdfExport && result.pdfExport.saved === 1
