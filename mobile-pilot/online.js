@@ -9,6 +9,11 @@ const logoutButton = document.getElementById("onlineLogout");
 const scopeKey = page => JSON.stringify([page.kind, page.doctorId, page.department, page.specialization]);
 let pinPreview = null, pinsBusy = false;
 const pinsStatus = document.getElementById("onlinePinsStatus"), pinsComparison = document.getElementById("onlinePinsComparison");
+const leadershipBody = document.getElementById("onlineLeadershipBody");
+const reportModes = document.getElementById("onlineReportModes");
+const reportsButton = document.getElementById("onlineReports");
+const leadershipButton = document.getElementById("onlineLeadership");
+let leadershipPeriods = [], leadershipScopes = [], showLeadership = false;
 async function showReport() {
   reportLoading?.abort(); const controller = new AbortController(); reportLoading = controller;
   const page = catalog.find(page => page.periodKey === periodSelect.value && scopeKey(page) === scopeSelect.value);
@@ -41,6 +46,72 @@ function updateScopes(previousKey = scopeSelect.value) {
   if (pages.some(page => scopeKey(page) === previousKey)) scopeSelect.value = previousKey;
   scopeSelect.disabled = !pages.length; showReport();
 }
+
+function resetLeadershipAccess() {
+  leadershipPeriods = []; leadershipScopes = []; showLeadership = false;
+  reportModes.hidden = true;
+  leadershipBody.hidden = true; leadershipBody.replaceChildren();
+  reportsButton.setAttribute("aria-pressed", "true");
+  leadershipButton.setAttribute("aria-pressed", "false");
+  document.getElementById("onlineScopeLabel").textContent = "Отчёт";
+}
+
+async function loadLeadership({ loadScopes = false } = {}) {
+  reportLoading?.abort();
+  const controller = new AbortController();
+  reportLoading = controller;
+  const { signal } = controller;
+  const params = new URLSearchParams({ period: periodSelect.value });
+  const url = () => `/api/cloud/leadership?${params}`;
+  leadershipBody.hidden = true; leadershipBody.replaceChildren();
+  statusLine.textContent = "Загружается вывод…";
+  try {
+    if (loadScopes) {
+      scopeSelect.disabled = true;
+      const previous = scopeSelect.value;
+      const { scopes } = await requestJson(url(), signal);
+      if (signal.aborted) return;
+      leadershipScopes = scopes;
+      leadershipView.setScopes(scopeSelect, scopes, previous);
+    }
+    const scope = leadershipScopes.find(entry => leadershipView.scopeKey(entry) === scopeSelect.value);
+    let conclusion = null;
+    if (scope) {
+      params.set("scopeType", scope.scopeType);
+      params.set("scopeId", scope.scopeId);
+      ({ conclusion } = await requestJson(url(), signal));
+      if (signal.aborted) return;
+    }
+    leadershipView.render(leadershipBody, conclusion);
+    leadershipBody.hidden = false;
+    statusLine.textContent = "";
+  } catch (error) {
+    if (signal.aborted) return;
+    if (error.status === 401) { cloudSessionToken = ""; await refresh(); }
+    else if (error.status === 403) await refresh();
+    else statusLine.textContent = error.message;
+  }
+}
+
+function setReportMode(leadership = false) {
+  if (leadership && !leadershipPeriods.length) return;
+  const previous = periodSelect.value;
+  showLeadership = leadership;
+  reportsButton.setAttribute("aria-pressed", String(!leadership));
+  leadershipButton.setAttribute("aria-pressed", String(leadership));
+  document.getElementById("onlineScopeLabel").textContent = leadership ? "Вывод" : "Отчёт";
+  const periods = leadership ? leadershipPeriods : [...new Set(catalog.map(page => page.periodKey))].sort().reverse();
+  periodSelect.replaceChildren(...periods.map(period => new Option(period, period)));
+  if (periods.includes(previous)) periodSelect.value = previous;
+  periodSelect.disabled = !periods.length;
+  if (leadership) {
+    reportFrame.hidden = true; reportFrame.removeAttribute("src"); reportFrame.removeAttribute("srcdoc");
+    loadLeadership({ loadScopes: true });
+  } else {
+    leadershipBody.hidden = true; leadershipBody.replaceChildren();
+    updateScopes();
+  }
+}
 async function requestJson(url, signal, options = {}) {
   const { retry = true, ...fetchOptions } = options;
   let response;
@@ -60,6 +131,7 @@ async function requestJson(url, signal, options = {}) {
 async function refresh() {
   loading?.abort(); loading = new AbortController();
   reportLoading?.abort();
+  resetLeadershipAccess();
   const signal = loading.signal;
   statusLine.textContent = "Загружаются доступные отчёты…";
   // Clear the old report immediately: an updated publication may revoke access.
@@ -104,11 +176,9 @@ async function refresh() {
     if (signal.aborted) return;
     document.getElementById("onlineUser").textContent = data.userName;
     catalog = pages; publicationDate = createdAt;
-    const periods = [...new Set(catalog.map(page => page.periodKey))].sort().reverse();
-    const previous = periodSelect.value;
-    periodSelect.replaceChildren(...periods.map(period => new Option(period, period)));
-    if (periods.includes(previous)) periodSelect.value = previous;
-    periodSelect.disabled = !periods.length; updateScopes();
+    leadershipPeriods = access.leadershipPeriods || [];
+    reportModes.hidden = !leadershipPeriods.length;
+    setReportMode();
   } catch (error) { if (!signal.aborted) statusLine.textContent = error.message || "Нет связи с облаком. Нажмите «Обновить»"; }
 }
 function updatePinInput() {
@@ -136,6 +206,7 @@ loginForm.addEventListener("submit", async event => {
 });
 logoutButton.addEventListener("click", async () => {
   loading?.abort(); reportLoading?.abort(); catalog = []; reportFrame.hidden = true;
+  resetLeadershipAccess();
   reportFrame.removeAttribute("src"); reportFrame.removeAttribute("srcdoc");
   periodSelect.disabled = true; scopeSelect.disabled = true; logoutButton.disabled = true;
   try {
@@ -261,7 +332,9 @@ async function applyPinPreview() {
   } catch (error) { pinsStatus.textContent = error.message; }
   finally { setPinsBusy(false); }
 }
-periodSelect.addEventListener("change", () => updateScopes());
-scopeSelect.addEventListener("change", showReport);
+periodSelect.addEventListener("change", () => showLeadership ? loadLeadership({ loadScopes: true }) : updateScopes());
+scopeSelect.addEventListener("change", () => showLeadership ? loadLeadership() : showReport());
+reportsButton.addEventListener("click", () => setReportMode());
+leadershipButton.addEventListener("click", () => setReportMode(true));
 document.getElementById("onlineRefresh").addEventListener("click", refresh);
 refresh();

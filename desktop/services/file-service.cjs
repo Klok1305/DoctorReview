@@ -4,7 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 
-const INPUT_EXTENSIONS = new Set([".xls", ".xlsx", ".zip"]);
+const INPUT_EXTENSIONS = new Set([".xls", ".xlsx", ".html", ".htm", ".zip"]);
 const EXPORT_EXTENSIONS = new Set([".pdf", ".xlsx", ".txt", ".json"]);
 
 async function sha256File(filePath) {

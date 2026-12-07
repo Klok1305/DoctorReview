@@ -985,10 +985,11 @@ function reputationSummary(raw) {
   const counted = platforms.filter(item => item.reviews != null);
   const nps = Number.isFinite(raw.nps) && raw.nps >= -100 && raw.nps <= 100 ? raw.nps : null;
   const reviews = Number.isFinite(raw.reviews) && raw.reviews >= 0 ? raw.reviews : null;
+  const reviewsMinimum = reviews == null && Number.isSafeInteger(raw.reviewsMinimum) && raw.reviewsMinimum >= 0 ? raw.reviewsMinimum : null;
   const knownReviews = counted.reduce((sum, item) => sum + item.reviews, 0);
   return {
     avgRating: ratings.length ? ratings.reduce((a, b) => a + b, 0) / ratings.length : null,
-    nps, reviews, platforms,
+    nps, reviews, reviewsMinimum, platforms,
     totalReviews: counted.length === platforms.length ? knownReviews : null,
     knownReviews: counted.length ? knownReviews : null,
     reviewCoverage: { covered: counted.length, expected: platforms.length, complete: counted.length === platforms.length },
@@ -1400,6 +1401,16 @@ function doctorsInMonth(monthKey) {
 }
 function coreDoctorsInMonth(monthKey) {
   return doctorsInMonth(monthKey);
+}
+function doctorHasReputationData(docId, monthKey) {
+  return Object.values(DB.months[monthKey]?.manual6?.[docId] || {}).some(Number.isFinite);
+}
+function personalDoctorsInMonth(monthKey) {
+  const workDoctors = coreDoctorsInMonth(monthKey);
+  if (viewerReportDoctorScope) return workDoctors;
+  const reputationDoctors = Object.keys(DB.months[monthKey]?.manual6 || {})
+    .filter(id => Object.hasOwn(DB.doctors, id) && doctorHasReputationData(id, monthKey));
+  return [...new Set([...workDoctors, ...reputationDoctors])];
 }
 function doctorsForScopeInMonth(monthKey, scoped = false) {
   return doctorsInMonth(monthKey);

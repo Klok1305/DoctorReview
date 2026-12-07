@@ -353,7 +353,19 @@ test("numeric cloud worker validates and serializes without including its local 
 });
 
 test("v3 JSON manual upload, PIN access, report rendering, catalog privacy and denied pages work over HTTP", async t => {
-  const publication = bundle(await vm.runInContext("buildCloudPublicationPayload()", fixtureContext()));
+  const context = fixtureContext();
+  vm.runInContext('DB.doctors.d2.name = "Шеин Тестовый"', context);
+  const payload = await vm.runInContext("buildCloudPublicationPayload()", context);
+  const conclusion = { periodKey: "2026-03", scopeType: "department", scopeId: "A", title: "A",
+    summary: "Изменение выручки", themes: [{ label: "Загрузка расписания", count: 2 }], comment: "Вывод проверки доступа" };
+  payload.leadership = { doctorIds: ["d2"], entries: [conclusion] };
+  const publication = bundle(payload);
+  assert.throws(() => bundle({ ...payload, leadership: { ...payload.leadership, doctorIds: ["d1"] } }), /доступ к выводам/);
+  assert.throws(() => bundle({ ...payload, leadership: { ...payload.leadership, entries: [{ ...conclusion, title: "Другой текст" }] } }), /вывод руководству/);
+  const queue = new BackgroundTaskQueue();
+  try {
+    await assert.rejects(queue.run("cloud-publication", { ...publication, privacyPatterns: [conclusion.comment] }), /пациента/);
+  } finally { queue.close(); }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "klinvekt-data-http-"));
   const server = createMobileServer({ dataDir: dir, cloudPortalId: "portal" });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -372,6 +384,8 @@ test("v3 JSON manual upload, PIN access, report rendering, catalog privacy and d
   }
   const signIn = (accountId, pin) => fetch(base + "/api/cloud/login", { method: "POST", headers: { ...headers, "Content-Type": "application/json", "X-Klinvekt-Cloud-Auth": "1" }, body: JSON.stringify({ accountId, pin }) });
   await publish(publication);
+  const leadership = base + "/api/cloud/leadership?period=2026-03";
+  assert.equal((await fetch(leadership, { headers })).status, 401);
   const login = await signIn("doctor:d1", "0123");
   assert.equal(login.status, 200); const session = await login.json(); headers["X-Klinvekt-Cloud-Session"] = session.sessionToken;
   const catalog = await (await fetch(base + "/api/cloud/context", { headers })).json();
@@ -380,6 +394,20 @@ test("v3 JSON manual upload, PIN access, report rendering, catalog privacy and d
   assert.equal(response.status, 200); assert.match(await response.text(), /cloud-data-report.*Доктор Первый/s);
   const forbidden = publication.pages.find(page => page.kind === "clinic");
   assert.equal((await fetch(base + "/api/cloud/pages/" + forbidden.pageId, { headers })).status, 403);
+  assert.equal((await fetch(leadership + "&scopeType=department&scopeId=A", { headers })).status, 403);
+  assert.equal(Object.hasOwn(await (await fetch(base + "/api/cloud/admin", { headers })).json(), "leadershipPeriods"), false);
+  for (const [accountId, pin] of [["doctor:d2", "0123"], ["admin", "654321"]]) {
+    const result = await signIn(accountId, pin);
+    assert.equal(result.status, 200);
+    headers["X-Klinvekt-Cloud-Session"] = (await result.json()).sessionToken;
+    const access = await (await fetch(base + "/api/cloud/admin", { headers })).json();
+    assert.deepEqual(access.leadershipPeriods, ["2026-03"]);
+    assert.deepEqual((await (await fetch(leadership, { headers })).json()).scopes,
+      [{ scopeType: "department", scopeId: "A", title: "A" }]);
+    const response = await fetch(leadership + "&scopeType=department&scopeId=A", { headers });
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    assert.deepEqual((await response.json()).conclusion, conclusion);
+  }
   await publish(bundle({ doctors: [], pages: [] }));
   assert.equal((await fetch(base + "/api/cloud/pages/" + catalog.pages[1].pageId, { headers })).status, 401);
   const loginOptions = await (await fetch(base + "/api/cloud/admin", { headers })).json();

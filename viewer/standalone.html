@@ -58,7 +58,12 @@
         <button class="btn" id="btnPrintReport">Печать</button>
         <button class="btn" id="btnDoctorLogout">Выйти</button>
       </div>
+      <nav class="viewer-tabs no-print hidden" id="viewerReportModes" aria-label="Раздел отчётов">
+        <button class="btn mini" type="button" id="viewerReportsButton" aria-pressed="true">Отчёты</button>
+        <button class="btn mini" type="button" id="viewerLeadershipButton" aria-pressed="false">Выводы</button>
+      </nav>
       <nav class="viewer-tabs no-print" id="viewerTabs" aria-label="Выбор отчёта"></nav>
+      <div class="viewer-tabs no-print hidden" id="viewerLeadershipControl"><label>Вывод: <select id="viewerLeadershipScope"></select></label></div>
       <article class="viewer-report-body" id="viewerReportBody"></article>
     </section>
   </main>
@@ -66,6 +71,7 @@
   <noscript><div class="notice bad">Для открытия зашифрованных отчётов разрешите JavaScript в браузере.</div></noscript>
   <script id="standaloneViewerData" type="application/json">/*__STANDALONE_DATA__*/</script>
   <script>
+/*__LEADERSHIP_VIEW__*/
 /*__STANDALONE_APP__*/
   </script>
 </body>

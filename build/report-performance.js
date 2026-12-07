@@ -109,11 +109,13 @@ function reportCalculationJob(tab) {
   select.innerHTML = months.map(key => `<option value="${key}" ${key === month ? "selected" : ""}>${monthLabel(key)}</option>`).join("");
   select.disabled = false;
   if (tab === "doctor") {
-    const core = coreDoctorsInMonth(month), ids = sortDoctorIdsAlphabetically(core.length ? core : doctorsInMonth(month));
+    const ids = sortDoctorIdsAlphabetically(personalDoctorsInMonth(month));
     if (!ids.includes(UI.docId)) UI.docId = ids[0];
     const doctors = document.getElementById("docSelect");
     doctors.innerHTML = ids.map(id => `<option value="${esc(id)}" ${id === UI.docId ? "selected" : ""}>${esc(doctorName(id))}</option>`).join("");
     doctors.disabled = !ids.length;
+    const exportButton = document.getElementById("btnExportMobilePublication");
+    if (exportButton) exportButton.disabled = !UI.docId || !doctorHasDashboardData(UI.docId, month);
     return UI.docId ? { tab, month, doctorId: UI.docId } : null;
   }
   if (tab === "department") {
@@ -287,9 +289,11 @@ function desktopReportSelection(job) {
 }
 
 function showUnpreparedReport(body, job, draw, key, message) {
+  const reputation = job.tab === "doctor" && doctorHasReputationData(job.doctorId, job.month)
+    ? doctorReputationHtml(job.doctorId, job.month) : "";
   body.innerHTML = `<div class="card"><p role="status">${esc(message)}</p>
     <div class="toolbar"><button type="button" class="btn primary" data-prepare-reports>К подготовке отчётов</button>
-    <button type="button" class="btn" data-calculate-report>Рассчитать этот отчёт</button></div></div>`;
+    <button type="button" class="btn" data-calculate-report>Рассчитать этот отчёт</button></div></div>${reputation}`;
   body.querySelector("[data-prepare-reports]").addEventListener("click", () => switchTab("data"));
   body.querySelector("[data-calculate-report]").addEventListener("click", () => renderCalculatedReport(job, draw, body, key));
 }
@@ -355,7 +359,7 @@ function renderPreparedReport(tab, draw) {
   if (!desktop && tab === "dept") return renderPreparedSpecialization(draw, tab);
   if (UI.reportEager || (!desktop && eager)) return draw();
   const job = reportCalculationJob(tab);
-  if (!job) return draw();
+  if (!job || (tab === "doctor" && !doctorHasDashboardData(job.doctorId, job.month))) return draw();
   const key = JSON.stringify([metricsCalculationRevision, job]);
   const ready = preparedDesktopReports.get(key);
   if (ready) {

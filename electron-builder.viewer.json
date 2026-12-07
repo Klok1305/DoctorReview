@@ -11,8 +11,10 @@
   "files": [
     "viewer/**",
     "desktop/services/viewer-package-service.cjs",
+    "desktop/services/leadership-publication-service.cjs",
     "build/app.css",
     "build/jszip.min.js",
+    "build/viewer-html-sanitizer.js",
     "resources/app-icon.png",
     "resources/app-icon.ico",
     "package.json"

@@ -28,6 +28,11 @@ async function execute() {
   }
   if (task === "viewer-zip" || task === "viewer-html") {
     const service = require("./viewer-package-service.cjs");
+    if (task === "viewer-html" && payload.leadership) {
+      const { assertCloudPatientPrivacy } = require("./cloud-privacy.cjs");
+      const { leadershipPrivacyPages } = require("./leadership-publication-service.cjs");
+      assertCloudPatientPrivacy(leadershipPrivacyPages(payload.leadership), payload.privacyPatterns);
+    }
     return task === "viewer-zip"
       ? service.createViewerPackage(payload, progress)
       : service.createStandaloneViewerHtml(payload, progress);
@@ -43,8 +48,10 @@ async function execute() {
   if (task === "cloud-publication") {
     const { createCloudPublication } = require("./cloud-publication-service.cjs");
     const { assertCloudPatientPrivacy } = require("./cloud-privacy.cjs");
+    const { leadershipPrivacyPages } = require("./leadership-publication-service.cjs");
     progress({ stage: "privacy", completed: 0, total: 1 });
-    assertCloudPatientPrivacy(payload.pages, payload.privacyPatterns, { doctorNames: payload.doctors.map(doctor => doctor.displayName) });
+    assertCloudPatientPrivacy([...payload.pages, ...leadershipPrivacyPages(payload.leadership)], payload.privacyPatterns,
+      { doctorNames: payload.doctors.map(doctor => doctor.displayName) });
     progress({ stage: "cloud", completed: 0, total: 1 });
     const publication = createCloudPublication(payload);
     const serialized = JSON.stringify(publication);

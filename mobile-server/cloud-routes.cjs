@@ -49,6 +49,9 @@ function createCloudRoutes({ dataDir, portalId, publisherKeyIds = [], sendJson, 
     const id = publication.version >= 2 ? auth.current(request, identity) : identity.userId;
     return publication.accounts.find(account => (publication.version >= 2 ? account.accountId : account.userId) === id);
   };
+  const leadershipFor = account => publication?.version === 3 && account
+    && (account.admin || publication.leadership?.doctorIds.includes(account.doctorId))
+    ? publication.leadership : null;
   const canUpload = (request, identity) => publication?.version === 1
     ? Boolean(accountFor(request, identity)?.admin)
     : isAdminRole(identity.role) || Boolean(accountFor(request, identity)?.admin);
@@ -214,19 +217,36 @@ function createCloudRoutes({ dataDir, portalId, publisherKeyIds = [], sendJson, 
     }
     if (request.method === "GET" && url.pathname === "/api/cloud/admin") {
       const account = accountFor(request, identity);
+      const leadership = leadershipFor(account);
       sendJson(response, 200, { ok: true, userId: identity.userId, userName: identity.userName,
         canUpload: canUpload(request, identity), publicationAvailable: Boolean(publication),
         authMode: publication?.version === 1 ? "bitrix" : "pin",
         pinSync: publication?.pinSync || null,
+        ...(leadership ? { leadershipPeriods: [...new Set(leadership.entries.map(entry => entry.periodKey))].sort().reverse() } : {}),
         account: publication?.version >= 2 && account ? { accountId: account.accountId, displayName: account.displayName, admin: account.admin } : null,
         accounts: publication?.version >= 2 ? publication.accounts.map(({ accountId, displayName }) => ({ accountId, displayName })) : [] }); return;
     }
     if (!publication) throw error("Администратор ещё не загрузил отчёты", 409);
     const account = accountFor(request, identity);
     if (publication.version >= 2 && !account) throw error("Выберите ФИО и введите PIN", 401);
+    const leadership = leadershipFor(account);
+    if (request.method === "GET" && url.pathname === "/api/cloud/leadership") {
+      if (!leadership) throw error("Нет доступа к выводам руководству", 403);
+      const periodKey = url.searchParams.get("period");
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey || "")) throw error("Некорректный период");
+      const entries = leadership.entries.filter(entry => entry.periodKey === periodKey);
+      const scopeType = url.searchParams.get("scopeType"), scopeId = url.searchParams.get("scopeId");
+      if (scopeType !== null || scopeId !== null) {
+        const conclusion = entries.find(entry => entry.scopeType === scopeType && entry.scopeId === scopeId);
+        if (!conclusion) throw error("Вывод для выбранного периода не найден", 404);
+        sendJson(response, 200, { conclusion }); return;
+      }
+      sendJson(response, 200, { scopes: entries.map(({ scopeType, scopeId, title }) => ({ scopeType, scopeId, title })) });
+      return;
+    }
     const pages = visibleCloudPages(publication, publication.version >= 2 ? account.accountId : identity.userId);
     const emptyAdminCatalog = account?.admin && !publication.pages.length;
-    if (!pages.length && !emptyAdminCatalog) throw error("Доступ не назначен. Обратитесь к администратору КлинВекта", 403);
+    if (!pages.length && !emptyAdminCatalog && !leadership?.entries.length) throw error("Доступ не назначен. Обратитесь к администратору КлинВекта", 403);
     if (request.method === "GET" && url.pathname === "/api/cloud/context") {
       const cursor = Number(url.searchParams.get("cursor") || 0);
       if (!Number.isInteger(cursor) || cursor < 0 || cursor >= Math.max(1, pages.length)) throw error("Некорректная позиция каталога");

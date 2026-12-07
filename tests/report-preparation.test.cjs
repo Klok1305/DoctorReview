@@ -8,7 +8,7 @@ const { DatabaseService } = require("../desktop/services/database.cjs");
 const { BackgroundTaskQueue } = require("../desktop/services/background-task-queue.cjs");
 const { preparePersistedReportYear, readPreparedReport } = require("../desktop/services/report-calculation-service.cjs");
 const root = path.resolve(__dirname, "..");
-const sources = ["app-core.js", "app-parsers.js", "app-metrics.js", "report-worker.js", "report-performance.js"]
+const sources = ["app-core.js", "app-parsers.js", "app-metrics.js", "report-worker.js", "report-performance.js", "leadership-conclusions.js"]
   .map(file => fs.readFileSync(path.join(root, "build", file), "utf8")).join("\n");
 const plain = value => JSON.parse(JSON.stringify(value));
 
@@ -161,10 +161,11 @@ test("a desktop page fetches saved calculations and only a manual action prepare
   Object.assign(c, {
     UI: { tab: "doctor", docId: "d0", docMonth: "2026-03" }, sortDoctorIdsAlphabetically: ids => ids,
     crypto: webcrypto, performance, setTimeout, clearTimeout, draws,
+    Option: function (label, value) { Object.assign(this, { label, value }); },
     Worker: function () { throw Error("No calculation worker should start while opening a prepared report"); },
     document: { getElementById: id => {
-      if (!controls.has(id)) controls.set(id, { innerHTML: "", textContent: "", classList: { toggle() {} }, removeAttribute() {},
-        querySelector: () => ({ addEventListener() {} }) });
+      if (!controls.has(id)) controls.set(id, { innerHTML: "", textContent: "", value: id === "leadershipScope" ? "department" : "",
+        classList: { toggle() {} }, removeAttribute() {}, replaceChildren() {}, querySelector: () => ({ addEventListener() {} }) });
       return controls.get(id);
     } },
   });
@@ -173,6 +174,8 @@ test("a desktop page fetches saved calculations and only a manual action prepare
   const open = "renderPreparedReport('doctor',()=>draws.push(computeMetrics(UI.docId,UI.docMonth).econ.sales))";
   assert.equal(await vm.runInContext(open, c), false);
   assert.match(controls.get("doctorBody").innerHTML, /Отчёт ещё не подготовлен/);
+  await vm.runInContext("renderLeadership()", c);
+  assert.match(controls.get("leadershipCalculationStatus").textContent, /подготовьте отчёты/);
   assert.equal(preparations.length, 0);
   assert.equal(await vm.runInContext("prepareAllReports()", c), true);
   assert.deepEqual(preparations, ["2026", "2025"]);
@@ -196,4 +199,17 @@ test("a desktop page fetches saved calculations and only a manual action prepare
   delay = false;
   assert.equal(await vm.runInContext(open, c), true);
   assert.deepEqual(draws, [1000, 1000, 1000]);
+
+  vm.runInContext("computeMetrics = () => { throw Error('Unexpected recomputation'); };", c);
+  await vm.runInContext("renderLeadership()", c);
+  assert.equal(controls.get("leadershipCalculationStatus").textContent, "");
+  assert.match(controls.get("leadershipSummary").textContent, /Собственная выручка — 3\s000 ₽/u);
+  assert.deepEqual(plain(reads.at(-1)), { month: "2026-03", previousMonth: "2026-02", doctorIds: ["d0", "d1"],
+    groups: [], activityKeys: [], primaryDoctorId: null });
+  assert.equal(await vm.runInContext("saveLeadershipComment(leadershipSelection, 'Синтетический вывод руководителя')", c), true);
+  assert.equal(database.loadSnapshot().dynamicNotes['["leadership","2026-03","department","A"]'], "Синтетический вывод руководителя");
+  await vm.runInContext("renderLeadership()", c);
+  assert.equal(controls.get("leadershipCalculationStatus").textContent, "");
+  assert.equal(controls.get("leadershipComment").value, "Синтетический вывод руководителя");
+  assert.deepEqual(preparations, ["2026", "2025"]);
 });

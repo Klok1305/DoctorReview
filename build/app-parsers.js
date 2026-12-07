@@ -864,9 +864,163 @@ async function readXlsxRows(file) {
   });
 }
 
+function isReputationFile(name) {
+  return /\.html?$/i.test(name);
+}
+
+function isImportReport(name) {
+  return /\.xlsx?$/i.test(name) || isReputationFile(name);
+}
+
+function reputationImportFields() {
+  return [...REPUTATION_PLATFORMS.flatMap(({ key }) => [key, key + "Reviews"]), "reviews", "reviewsMinimum"];
+}
+
+function parseReputationHtml(html) {
+  // Содержимое шаблона остаётся вне страницы: нужны только тексты ячеек.
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const periods = new Set();
+  for (const heading of template.content.querySelectorAll("h1,title")) {
+    const period = cellStr(heading.textContent).match(/(?:^|\s)за\s+([а-яё]+)\s+(\d{4})(?!\d)/i);
+    if (!period) continue;
+    const month = MONTH_NAMES.findIndex(name => normFio(name) === normFio(period[1])) + 1;
+    if (month) periods.add(period[2] + "-" + String(month).padStart(2, "0"));
+  }
+  if (periods.size !== 1) throw new Error("Укажите один отчётный месяц и год в заголовке отчёта об отзывах");
+  const [monthKey] = periods;
+  const month = normFio(MONTH_NAMES[Number(monthKey.slice(-2)) - 1]);
+  const platformKey = new Map(REPUTATION_PLATFORMS.map(({ key, name }) => [normFio(name).replace(/ /g, ""), key]));
+  platformKey.set("докту", "doctu");
+
+  const maps = [];
+  for (const table of template.content.querySelectorAll("table")) {
+    const headers = table.tHead?.rows;
+    if (headers?.length !== 2) continue;
+    const groups = [...headers[0].cells];
+    if (groups.length !== REPUTATION_PLATFORMS.length + 2 || normFio(groups[0].textContent) !== "фио"
+        || normFio(groups[1].textContent) !== "филиалы") continue;
+    const fields = [...headers[1].cells].map(cell => normFio(cell.textContent));
+    const keys = groups.slice(2).map(group => platformKey.get(normFio(group.textContent).replace(/ /g, "")));
+    if (fields.length !== keys.length * 3 || new Set(keys).size !== keys.length
+        || keys.some((key, index) => !key || groups[index + 2].colSpan !== 3
+          || fields[index * 3] !== "рейтинг" || fields[index * 3 + 1] !== "всего" || fields[index * 3 + 2] !== month)) continue;
+    maps.push({ keys, rows: [...table.tBodies].flatMap(body => [...body.rows]) });
+  }
+  if (maps.length !== 1) throw new Error("Нужна одна таблица по четырём площадкам с колонками «Рейтинг», «Всего» и месяцем из заголовка");
+  const [{ keys, rows }] = maps;
+  if (!rows.length) throw new Error("Таблица отзывов пуста");
+
+  const data = rows.map((row, index) => {
+    const cells = [...row.cells].map(cell => cellStr(cell.textContent));
+    const name = cells[0];
+    if (cells.length !== 2 + keys.length * 3 || fioTokens(name).length < 2) {
+      throw new Error(`Некорректная строка врача №${index + 1} в таблице отзывов`);
+    }
+    const number = (text, maximum, allowMinimum = false) => {
+      const clean = text.replace(/\s/g, "");
+      if (/^(?:н\/д|[—–-])?$/i.test(clean)) return null;
+      const exact = !clean.startsWith("≥");
+      const value = Number(clean.replace(/^≥/, "").replace(",", "."));
+      const valid = maximum != null ? /^[0-9](?:[.,]\d+)?$/.test(clean) && value <= maximum
+        : /^≥?\d+$/.test(clean) && Number.isSafeInteger(value) && (exact || allowMinimum);
+      if (!valid) throw new Error(`Некорректный показатель репутации в строке №${index + 1}`);
+      return { value, exact };
+    };
+    const values = {};
+    const monthly = keys.map((key, offset) => {
+      const col = 2 + offset * 3;
+      values[key] = number(cells[col], 5)?.value ?? null;
+      values[key + "Reviews"] = number(cells[col + 1])?.value ?? null;
+      return number(cells[col + 2], null, true);
+    });
+    const total = monthly.reduce((sum, item) => sum + (item?.value ?? 0), 0);
+    if (!Number.isSafeInteger(total)) throw new Error(`Сумма новых отзывов слишком велика в строке №${index + 1}`);
+    const complete = monthly.every(item => item?.exact === true);
+    values.reviews = complete ? total : null;
+    values.reviewsMinimum = !complete && monthly.some(Boolean) ? total : null;
+    return { name, values };
+  });
+  return { monthKey, data };
+}
+
+function applyReputationImport(html, log, options) {
+  const { monthKey, data } = parseReputationHtml(html);
+  log.month = monthKey;
+  log.period = monthLabel(monthKey);
+
+  const doctorNames = new Map();
+  for (const [id, doctor] of Object.entries(DB.doctors)) {
+    for (const label of [doctor.name, ...(Array.isArray(doctor.aliases) ? doctor.aliases : [])]) {
+      const name = normFio(label);
+      if (!name.includes(" ")) continue;
+      if (!doctorNames.has(name)) doctorNames.set(name, new Set());
+      doctorNames.get(name).add(id);
+    }
+  }
+  const rowsByDoctor = new Map();
+  const unmatched = [];
+  for (const row of data) {
+    const match = doctorNames.get(normFio(row.name));
+    if (match?.size !== 1) { unmatched.push(row.name); continue; }
+    const [id] = match;
+    if (!rowsByDoctor.has(id)) rowsByDoctor.set(id, []);
+    rowsByDoctor.get(id).push(row);
+  }
+
+  const records = DB.months[monthKey]?.manual6 || {};
+  const fields = reputationImportFields();
+  const previous = Object.create(null);
+  const changes = [];
+  let noData = 0;
+  for (const [id, rows] of rowsByDoctor) {
+    if (rows.length !== 1) { unmatched.push(...rows.map(row => row.name)); continue; }
+    const [{ values }] = rows;
+    if (fields.every(key => values[key] == null)) { noData++; continue; }
+    const existing = Object.hasOwn(records, id) ? records[id] : {};
+    if (fields.every(key => (existing[key] ?? null) === values[key])) continue;
+    previous[id] = Object.fromEntries([...fields, "reviewImportId"].filter(key => Object.hasOwn(existing, key)).map(key => [key, existing[key]]));
+    changes.push([id, { ...existing, ...values }]);
+  }
+  const skipped = unmatched.length ? `; не сопоставлено по ФИО: ${unmatched.length} (${unmatched.slice(0, 5).join(", ")}${unmatched.length > 5 ? " и другие" : ""})` : "";
+  const empty = noData ? `; без подтверждённых данных: ${noData}` : "";
+  log.doctor = `карточек: ${changes.length}`;
+  if (!changes.length) {
+    log.status = "пропущено";
+    if (!unmatched.length && noData < data.length) log.skipReason = "identical";
+    log.note = (log.skipReason === "identical" ? "В базе уже есть идентичные данные" : "Нет новых данных для карточек") + skipped + empty;
+    return;
+  }
+  if (Object.values(previous).some(entry => fields.some(key => entry[key] != null))
+      && !acceptSlotReplacement(`Отзывы · ${log.period} · карточек: ${changes.length}`, previous, changes, log, options)) {
+    log.note += skipped + empty;
+    return;
+  }
+
+  const importId = crypto.randomUUID();
+  const m = ensureMonth(monthKey);
+  m.manual6 = { ...m.manual6, ...Object.fromEntries(changes.map(([id, values]) => [id, { ...values, reviewImportId: importId }])) };
+  log.slot = { t: "reputation", mk: monthKey, importId, previous };
+  log.status = "загружено";
+  log.note = `Обновлены карточки: ${changes.length}` + skipped + empty;
+}
+
 async function processFile(file, options = {}) {
   const log = { name: file.name, type: null, doctor: null, period: null, month: null, status: "ошибка", note: "" };
   try {
+    if (isReputationFile(file.name)) {
+      log.type = "reputation";
+      if (options.onlyType && options.onlyType !== log.type) {
+        log.status = "пропущено";
+        log.skipReason = "filtered-type";
+        log.note = "Другой тип отчёта — данные не изменены";
+        return log;
+      }
+      const html = await file.text();
+      if (fileImportCancelRequested) throw xlsxParseAbortError();
+      applyReputationImport(html, log, options);
+      return finalizeFileLog(log);
+    }
     const { rows, ws } = await readXlsxRows(file);
     const type = detectReportType(rows);
     if (!type) throw new Error("не удалось распознать тип отчёта 1С");
@@ -1006,7 +1160,7 @@ async function expandZips(fileList, archives) {
         for (const [path, entry] of Object.entries(zip.files)) {
           if (fileImportCancelRequested) return out;
           if (entry.dir) continue;
-          if (!/\.(xls|xlsx|json)$/i.test(path)) continue;
+          if (!isImportReport(path) && !/\.json$/i.test(path)) continue;
           const blob = await entry.async("blob");
           const extracted = new File([blob], path.split("/").pop());
           if (DESKTOP_API) {
@@ -1160,12 +1314,12 @@ async function handleFilesBatch(fileList, options = {}) {
   const archives = new Map();
   const expanded = await expandZips(fileList, archives);
   if (fileImportCancelRequested) return;
-  let files = expanded.filter(f => /\.(xls|xlsx)$/i.test(f.name));
+  let files = expanded.filter(f => isImportReport(f.name));
   const jsons = expanded.filter(f => /\.json$/i.test(f.name));
   const archiveByMember = new Map();
   if (options.onFileHandled) {
     for (const [archive, members] of archives) {
-      const reports = members.filter(file => /\.(xls|xlsx)$/i.test(file.name));
+      const reports = members.filter(file => isImportReport(file.name));
       const state = { file: archive, remaining: reports.length };
       if (!state.remaining) options.onFileHandled(archive);
       for (const report of reports) archiveByMember.set(report, state);
@@ -1176,7 +1330,7 @@ async function handleFilesBatch(fileList, options = {}) {
     if (!archive || --archive.remaining === 0) options.onFileHandled?.(archive ? archive.file : file);
   };
   if (jsons.length === 1 && !files.length) { importDBFile(jsons[0]); return; }
-  if (!files.length) { toast("Не найдено файлов .xls/.xlsx (в папках и архивах — тоже)", true); return; }
+  if (!files.length) { toast("Не найдено выгрузок Excel или HTML с отзывами", true); return; }
   let duplicateSkipped = 0;
   if (DESKTOP_API) {
     const unique = [];
@@ -1196,6 +1350,7 @@ async function handleFilesBatch(fileList, options = {}) {
     return;
   }
   let ok = 0, err = 0, skipped = duplicateSkipped;
+  let loadedExcel = false;
   let batchId = null;
   if (DESKTOP_API) {
     if (!await saveLocal()) throw new Error("Текущая база не сохранена; импорт отменён");
@@ -1258,8 +1413,10 @@ async function handleFilesBatch(fileList, options = {}) {
         if (typeof clearMetricsCache === "function") clearMetricsCache();
         return false;
       }
-      if (log.status === "загружено") ok++;
-      else if (log.status === "пропущено") skipped++;
+      if (log.status === "загружено") {
+        ok++;
+        if (!isReputationFile(f.name)) loadedExcel = true;
+      } else if (log.status === "пропущено") skipped++;
       else err++;
       return true;
       });
@@ -1286,7 +1443,7 @@ async function handleFilesBatch(fileList, options = {}) {
       toast("Не удалось записать итог импорта: " + error.message, true);
     }
   }
-  if (!DESKTOP_API && ok && !fileImportCancelRequested && typeof prepareSpecializationYear === "function") {
+  if (!DESKTOP_API && loadedExcel && !fileImportCancelRequested && typeof prepareSpecializationYear === "function") {
     const month = DB.months[UI.deptMonth] ? UI.deptMonth : monthKeysSorted().at(-1);
     if (month) {
       const label = `Готовим сводки специализаций за ${month.slice(0, 4)} год`;

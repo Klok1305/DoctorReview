@@ -5,3 +5,12 @@
 #onlineFrame{min-height:min(240px,60dvh);flex-shrink:0}
 header>div:first-child,.controls label{min-width:0}#onlineUser,#onlineStatus{overflow-wrap:anywhere}select{min-width:0;max-width:100%}
 .controls{overflow-x:clip}
+
+#onlineReportModes{margin:12px 20px 0}
+#onlineReportModes button{margin-right:8px}
+#onlineReportModes button[aria-pressed="true"]{background:#dbeafe;border-color:#93b7f5}
+#onlineLeadershipBody{margin:0 20px 20px;padding:20px;background:white;border:1px solid #dbe3ee;border-radius:12px;line-height:1.55;overflow-wrap:anywhere}
+#onlineLeadershipBody h2{margin-top:0;font-size:21px}
+#onlineLeadershipBody h3{margin:20px 0 6px;font-size:16px}
+.leadership-comment{white-space:pre-wrap}
+@media(max-width:600px){#onlineReportModes,#onlineLeadershipBody{margin-left:12px;margin-right:12px}}

@@ -864,3 +864,36 @@ test("department head publication can be limited to the selected doctor and that
   assert.deepEqual(reportsFromStandaloneBundle(bundle, headPayload).map(report => report.pageType).sort(), ["department", "doctor", "specialization"]);
   assert.deepEqual(bundle.subjects.map(item => item.doctorId), ["d1"]);
 });
+
+test("standalone leadership encryption grants the period key to the named doctor and administrator only", async t => {
+  const { database } = fixture(t);
+  database.setViewerAdminPin("654321");
+  database.updateViewerDoctorAccess({ doctorId: "d1", active: true, pin: "1357" });
+  database.updateViewerDoctorAccess({ doctorId: "d2", active: true, pin: "2468" });
+  const doctors = [
+    { doctorId: "d1", displayName: "Шеин Тестовый", department: "Терапия", specialization: "Кардиология" },
+    { doctorId: "d2", displayName: "Второй Врач", department: "Терапия", specialization: "Неврология" },
+  ];
+  const periodKey = "2026-01";
+  const pages = doctors.map(({ doctorId }) => ({
+    doctorId, periodKey, pageType: "doctor", scopeId: doctorId, title: "Личный отчёт", html: "<div>Личный отчёт</div>",
+  }));
+  const entries = [{ periodKey, scopeType: "doctor", scopeId: "d2", title: doctors[1].displayName,
+    summary: "Текст руководству", themes: [], comment: "Закрытый тестовый комментарий" }];
+  const created = await createStandaloneViewerHtml({
+    appVersion: "test", periods: [periodKey], doctors, pages, leadership: { doctorIds: ["d1"], entries },
+    credentials: database.viewerExportCredentials(["d1", "d2"], { adminPin: "654321" }),
+  });
+  const html = created.buffer.toString("utf8");
+  assert.ok(!html.includes(entries[0].comment));
+  const embedded = html.match(/<script id="standaloneViewerData" type="application\/json">([\s\S]*?)<\/script>/);
+  const bundle = JSON.parse(embedded[1]);
+  const record = bundle.leadershipPages[0];
+  const leader = decryptStandaloneRecord(bundle.doctors.find(doctor => doctor.doctorId === "d1"), "1357");
+  const administrator = decryptStandaloneRecord(bundle.adminAccess, "654321");
+  const physician = decryptStandaloneRecord(bundle.doctors.find(doctor => doctor.doctorId === "d2"), "2468");
+  assert.deepEqual(decryptSharedPage(record, leader.leadershipKeys[periodKey]).conclusions, entries);
+  assert.equal(administrator.leadershipKeys[periodKey], leader.leadershipKeys[periodKey]);
+  assert.equal(Object.hasOwn(physician, "leadershipKeys"), false);
+  assert.throws(() => decryptSharedPage(record, Object.values(physician.pageKeys)[0]), /расшифровать/);
+});

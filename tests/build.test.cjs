@@ -82,6 +82,7 @@ const replacements = {
   "/*__REPORT_PERFORMANCE__*/": "report-performance.js",
   "/*__REPORT_PRESENTATION__*/": "../mobile-pilot/report-presentation.js",
   "/*__CLOUD_REPORT_DATA__*/": "cloud-report-data.js",
+  "/*__LEADERSHIP_CONCLUSIONS__*/": "leadership-conclusions.js",
   "/*__PIN_TRANSFER_UI__*/": "pin-transfer-ui.js",
   "/*__UI__*/": "app-ui.js",
 };
@@ -720,11 +721,11 @@ test("dynamics table shows explicit goals and uses compact comparison headings",
 
 test("doctor multi-month dynamics follows vectors and charts", () => {
   const ui = fs.readFileSync(path.join(build, "app-ui.js"), "utf8");
-  const renderDoctor = ui.match(/function renderDoctor\(\) \{[\s\S]*?\n\}\n\nfunction saveManual6/);
+  const renderDoctor = ui.match(/function renderDoctor\(\) \{[\s\S]*?\n\}\n\nfunction doctorReputationHtml/);
 
   assert.ok(renderDoctor);
   const source = renderDoctor[0];
-  const vector6 = source.indexOf('id="blkV6"');
+  const vector6 = source.indexOf("html += doctorReputationHtml(UI.docId, mk, r, docProfile)");
   const lastVectorChart = source.indexOf('id="blkStack"');
   const dynamics = source.indexOf('dynamicsHtml(docDyn, "blkDyn", "Динамика показателей по месяцам"');
   const render = source.indexOf("body.innerHTML = html");
@@ -732,6 +733,7 @@ test("doctor multi-month dynamics follows vectors and charts", () => {
   assert.ok(vector6 >= 0 && lastVectorChart > vector6);
   assert.ok(dynamics > lastVectorChart);
   assert.ok(render > dynamics);
+  assert.match(ui, /function doctorReputationHtml\([^]*?id="blkV6" data-vector-key="v6"[^]*?\n\}\n\nfunction saveManual6/);
   assert.doesNotMatch(source, /dynamicsHtml\(docDyn, "blkDyn", "Динамика текущего месяца: точки роста и риска"/);
   assert.match(ui, /<h2>Динамика текущего месяца: точки роста и риска · \$\{esc\(doctorName\(docId\)\)\}<\/h2>/);
 });
@@ -739,7 +741,7 @@ test("doctor multi-month dynamics follows vectors and charts", () => {
 test("doctor profile is split into four collapsible semantic sections", () => {
   const ui = fs.readFileSync(path.join(build, "app-ui.js"), "utf8");
   const css = fs.readFileSync(path.join(build, "app.css"), "utf8");
-  const renderDoctor = ui.match(/function renderDoctor\(\) \{[\s\S]*?\n\}\n\nfunction saveManual6/);
+  const renderDoctor = ui.match(/function renderDoctor\(\) \{[\s\S]*?\n\}\n\nfunction doctorReputationHtml/);
 
   assert.ok(renderDoctor);
   const source = renderDoctor[0];
@@ -748,7 +750,7 @@ test("doctor profile is split into four collapsible semantic sections", () => {
   const section2 = source.indexOf('doctorSemanticSectionOpen(2, "Расшифровка векторов"');
   const goals = source.indexOf("doctorGoalsSummaryHtml(");
   const vector1 = source.indexOf('id="blkV1"');
-  const vector6 = source.indexOf('id="blkV6"');
+  const vector6 = source.indexOf("html += doctorReputationHtml(UI.docId, mk, r, docProfile)");
   const section3 = source.indexOf('doctorSemanticSectionOpen(3, "Годовая динамика показателей"');
   const stack = source.indexOf('id="blkStack"');
   const dynamics = source.indexOf('dynamicsHtml(docDyn, "blkDyn"');
@@ -1213,11 +1215,13 @@ test("referral revenue inclusion is configurable by profile and 1C group ownersh
 
 test("doctor dropdowns are sorted alphabetically in Admin and both Viewer modes", () => {
   const adminUi = fs.readFileSync(path.join(build, "app-ui.js"), "utf8");
+  const preparedReports = fs.readFileSync(path.join(build, "report-performance.js"), "utf8");
   const viewerApp = fs.readFileSync(path.join(root, "viewer", "app.js"), "utf8");
   const standaloneApp = fs.readFileSync(path.join(root, "viewer", "standalone-app.js"), "utf8");
 
   assert.match(adminUi, /function sortDoctorIdsAlphabetically\(doctorIds\)/);
-  assert.match(adminUi, /const list = sortDoctorIdsAlphabetically\(core\.length \? core : ids\)/);
+  assert.match(adminUi, /const list = sortDoctorIdsAlphabetically\(personalDoctorsInMonth\(mk\)\)/);
+  assert.match(preparedReports, /const ids = sortDoctorIdsAlphabetically\(personalDoctorsInMonth\(month\)\)/);
   assert.match(adminUi, /const core = sortDoctorIdsAlphabetically\(coreDoctorsInMonth/);
   assert.match(adminUi, /const allDoctorIds = sortDoctorIdsAlphabetically\(Object\.keys\(DB\.doctors\)\)/);
   assert.match(adminUi, /const doctorIds = sortDoctorIdsAlphabetically\(Object\.keys\(DB\.doctors\)/);

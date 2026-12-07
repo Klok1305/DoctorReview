@@ -18,6 +18,7 @@
     <button data-tab="department">🏥 Отделение</button>
     <button data-tab="dept">🩺 Специализации</button>
     <button data-tab="doctor">👤 Врач</button>
+    <button data-tab="leadership" class="desktop-only hidden">📝 Выводы</button>
     <button data-tab="settings">⚙️ Настройки</button>
   </nav>
   <div class="header-status" id="headerStatus"></div>
@@ -44,6 +45,7 @@
     Загружайте сюда выгрузки из 1С (.xls / .xlsx) — можно <b>пачкой, папкой или ZIP-архивом</b>, сразу за несколько месяцев.
     Поддерживаются отчёты: <b>выработка</b> и <b>возвращаемость пациентов и КБ</b> (по врачу),
     <b>возвращаемость первички</b>, <b>пациенты по врачам с источником и первичностью</b>, <b>простой сотрудников</b>, <b>собственная запись в 1С</b> (общие).
+    Отзывы по площадкам можно загрузить из HTML-отчёта за месяц.
     Тип отчёта, врач и период определяются автоматически по содержимому — имена файлов не важны.
     Добавьте все партии, затем нажмите «Обработать выгрузки».
   </div>
@@ -58,7 +60,7 @@
     <div class="small muted" id="importProgress" role="status" aria-live="polite"></div>
     <progress id="importProgressBar" aria-label="Ход импорта" hidden></progress>
   </div>
-  <input type="file" id="fileInput" multiple accept=".xls,.xlsx,.json,.zip" class="hidden">
+  <input type="file" id="fileInput" multiple accept=".xls,.xlsx,.html,.htm,.json,.zip" class="hidden">
   <input type="file" id="dirInput" webkitdirectory class="hidden">
   <div class="toolbar" style="margin-top:14px">
     <button class="btn primary" id="btnProcessImports" type="button" disabled>Обработать выгрузки</button>
@@ -242,6 +244,7 @@
       <div class="notice blue"><b>Заведующие:</b> в режиме «Только выбранные врачи» заведующий получит свою личную страницу и выбранные сводные своего отделения и специализации. Второй режим дополнительно включит отчёты сотрудников управляемых отделений. Уволенные сотрудники исключаются из публикации.</div>
       <div class="notice blue viewer-export-admin-access"><b>Вход администратора в HTML:</b> подтвердите действующий администраторский PIN Viewer. Он зашифрует отдельный полный каталог всех отчётов, включённых в файл, и не будет сохранён открытым текстом.
         <label class="fld"><span>Администраторский PIN Viewer</span><input id="viewerExportAdminPin" type="password" inputmode="numeric" minlength="6" maxlength="12" autocomplete="off" placeholder="6–12 цифр"></label>
+        <label><input id="viewerExportLeadership" type="checkbox"> Включить выводы руководству в HTML</label>
       </div>
       <div class="notice bad hidden" id="viewerExportError"></div>
     </div>
@@ -253,6 +256,45 @@
     </div>
   </div>
 </dialog>
+
+<section id="page-leadership" class="page">
+  <div class="card">
+    <h2>Выводы по отчётам</h2>
+    <div class="leadership-filters">
+      <label class="fld"><span>Месяц</span><select id="leadershipPeriod"></select></label>
+      <label class="fld"><span>Уровень</span><select id="leadershipScope">
+        <option value="department">Отделение</option>
+        <option value="specialization">Специализация</option>
+        <option value="doctor">Врач</option>
+      </select></label>
+      <label class="fld"><span>Отчёт</span><select id="leadershipSubject"></select></label>
+    </div>
+    <p id="leadershipEmpty" class="muted" role="status" hidden></p>
+  </div>
+  <div id="leadershipBody" hidden>
+    <article class="card">
+      <h3 id="leadershipTitle"></h3>
+      <p id="leadershipSummary" class="leadership-summary" aria-live="polite"></p>
+      <p id="leadershipCalculationStatus" class="small muted" role="status"></p>
+      <button id="leadershipPrepare" class="btn mini" type="button" hidden>К подготовке отчётов</button>
+    </article>
+    <article class="card">
+      <h3>Повторяющиеся темы в выводах</h3>
+      <p class="small muted">Сопоставляются сохранённые выводы по врачам этой выборки до выбранного месяца включительно. Рядом с темой показано число выводов, где она встречается.</p>
+      <ul id="leadershipThemes"></ul>
+      <p id="leadershipNoThemes" class="small muted">В сохранённых выводах пока мало повторений для общей темы.</p>
+    </article>
+    <div class="card">
+      <label class="fld"><span>Мой комментарий</span>
+        <textarea id="leadershipComment" rows="5" maxlength="10000" placeholder="Добавьте собственный вывод о выбранном периоде"></textarea>
+      </label>
+      <div class="toolbar">
+        <button id="leadershipSaveComment" class="btn primary" type="button">Сохранить комментарий</button>
+        <span id="leadershipCommentStatus" class="small muted" role="status"></span>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section id="page-settings" class="page">
   <h2>Настройки</h2>
@@ -313,6 +355,9 @@
 </script>
 <script>
 /*__CLOUD_REPORT_DATA__*/
+</script>
+<script>
+/*__LEADERSHIP_CONCLUSIONS__*/
 </script>
 <script>
 /*__PIN_TRANSFER_UI__*/

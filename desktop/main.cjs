@@ -13,6 +13,7 @@ const {
 const { CloudConnectionStore, publishCloudPublication } = require("./services/cloud-publisher.cjs");
 const { cloudAccountsFromViewer, createCloudPublication } = require("./services/cloud-publication-service.cjs");
 const { cloudPrivacyPatterns } = require("./services/cloud-privacy.cjs");
+const { findLeadershipRecipients, validateLeadershipEntries, leadershipScopes } = require("./services/leadership-publication-service.cjs");
 const cloudExportFiles = new Map();
 const pinImportFiles = new Map();
 const { cloudPinsFromTransfer, MAX_PIN_BYTES } = require("./services/pin-transfer-service.cjs");
@@ -210,6 +211,16 @@ function localAdminActor() {
       role: "admin",
     },
   };
+}
+
+function publicationLeadership(entries, snapshot, recipients, subjects, periods) {
+  validateLeadershipEntries(entries, { periods: new Set(periods), scopes: leadershipScopes(subjects) });
+  if (!entries.length) return undefined;
+  const activeStaff = Object.entries(snapshot.doctors || {}).filter(([, doctor]) => doctor.dismissed !== true)
+    .map(([doctorId, doctor]) => ({ doctorId, displayName: doctor.name }));
+  const selected = new Set(recipients.map(doctor => doctor.doctorId));
+  const doctorIds = findLeadershipRecipients(activeStaff).filter(id => selected.has(id));
+  return { doctorIds, entries };
 }
 
 function sanitizeRichTextHtml(value) {
@@ -2043,6 +2054,8 @@ function registerIpc() {
     const credentials = database.viewerExportCredentials(doctorIds, {
       requireAdmin: true, adminPin, allowInactiveDoctorIds: reportDoctorIds,
     });
+    const leadership = format === "html" && input.leadershipEntries !== undefined
+      ? publicationLeadership(input.leadershipEntries, snapshot, credentials.doctors, subjects, input.periods) : undefined;
     const publication = {
       appVersion: app.getVersion(),
       doctors: input.doctors,
@@ -2051,6 +2064,7 @@ function registerIpc() {
       pages: Array.isArray(input.pages) ? input.pages : undefined,
       reportModel: input.reportModel && typeof input.reportModel === "object" ? input.reportModel : undefined,
       credentials,
+      ...(leadership ? { leadership, privacyPatterns: cloudPrivacyPatterns(snapshot) } : {}),
     };
     const created = await runPublicationTask(event, input.operationId, format === "html" ? "viewer-html" : "viewer-zip", publication);
     const date = new Date().toISOString().slice(0, 10);
@@ -2252,10 +2266,14 @@ function registerIpc() {
     const pinIds = database.viewerPinSyncState().ids;
     const accounts = cloudAccountsFromViewer(input.doctors, snapshot.settings || {}, credentials)
       .map(account => account.admin ? account : { ...account, pinSyncId: pinIds[account.doctorId] });
+    const leadership = input.leadershipEntries === undefined ? undefined
+      : publicationLeadership(input.leadershipEntries, snapshot, credentials.doctors,
+        input.doctors, (input.pages || []).map(page => page.periodKey));
     // Access settings come from the committed local database. The package never
     // carries working months, plaintext PINs or the external API secret.
     const bundle = await runPublicationTask(event, input.operationId, "cloud-publication", {
-      version: 3, doctors: input.doctors, pages: input.pages, accounts, pinSync, appVersion: app.getVersion(), privacyPatterns: cloudPrivacyPatterns(snapshot) });
+      version: 3, doctors: input.doctors, pages: input.pages, accounts, pinSync, leadership,
+      appVersion: app.getVersion(), privacyPatterns: cloudPrivacyPatterns(snapshot) });
     if (input.action === "json") {
       const temporary = `${file.filePath}.${String(input.operationId).replace(/[^a-z0-9-]/gi, "")}.tmp`;
       try {
@@ -2448,10 +2466,10 @@ function registerIpc() {
   ipcMain.handle("files:pick-input", async () => {
     localAdminActor();
     const result = await dialog.showOpenDialog(mainWindow, {
-      title: "Выберите выгрузки 1С",
+      title: "Выберите выгрузки или HTML с отзывами",
       defaultPath: configStore.publicConfig().inputDir,
       properties: ["openFile", "multiSelections"],
-      filters: [{ name: "Выгрузки 1С и архивы", extensions: ["xls", "xlsx", "zip"] }],
+      filters: [{ name: "Excel, HTML с отзывами и архивы", extensions: ["xls", "xlsx", "html", "htm", "zip"] }],
     });
     if (result.canceled) return [];
     return fileService.describeSelected(result.filePaths);

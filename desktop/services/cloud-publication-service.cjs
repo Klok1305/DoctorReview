@@ -8,6 +8,7 @@ const sanitizerPath = fs.existsSync(path.join(__dirname, "viewer-html-sanitizer.
 const { sanitizeReportHtml } = require(sanitizerPath);
 const { validateCloudReport } = require("./cloud-report-model.cjs");
 const { validatePinSync } = require("./pin-transfer-service.cjs");
+const { findLeadershipRecipients, validateLeadershipEntries, leadershipScopes } = require("./leadership-publication-service.cjs");
 
 const CLOUD_FORMAT = "klinvekt-cloud-publication";
 const MAX_CLOUD_BYTES = 100 * 1024 * 1024;
@@ -41,7 +42,7 @@ function pageId(page) {
 // Unknown fields are rejected rather than carried into the cloud. HTML comes only
 // from an aggregate dashboard snapshot, never from a portable database/Viewer file.
 function validateCloudPublication(value) {
-  object(value, ["format", "version", "createdAt", "appVersion", "security", "doctors", "pages", "accounts", "pinSync"], "публикация");
+  object(value, ["format", "version", "createdAt", "appVersion", "security", "doctors", "pages", "accounts", "pinSync", "leadership"], "публикация");
   if (value.format !== CLOUD_FORMAT || ![1, 2, 3].includes(value.version)) fail("формат/версия");
   if (value.pinSync != null) { if (value.version < 2) fail("версия PIN"); validatePinSync(value.pinSync); }
   text(value.createdAt, "дата", 50);
@@ -119,13 +120,27 @@ function validateCloudPublication(value) {
   });
   unique(pages.map(page => page.pageId), "страницы");
   unique(pages.map(page => JSON.stringify([page.kind, page.periodKey, page.doctorId, page.department, page.specialization])), "области отчёта");
+  if (Object.hasOwn(value, "leadership")) {
+    if (value.version !== 3) fail("версия выводов руководству");
+    const leadership = object(value.leadership, ["doctorIds", "entries"], "выводы руководству");
+    const allowed = new Set(findLeadershipRecipients(doctors));
+    const pinDoctors = new Set(value.accounts.filter(account => !account.admin).map(account => account.doctorId));
+    const recipients = list(leadership.doctorIds, "доступ к выводам", allowed.size);
+    if (recipients.some(id => !allowed.has(id) || !pinDoctors.has(id))) fail("доступ к выводам руководству");
+    unique(recipients, "доступа к выводам");
+    validateLeadershipEntries(leadership.entries, {
+      periods: new Set(pages.map(page => page.periodKey)),
+      scopes: leadershipScopes(doctors),
+    });
+  }
   if (Buffer.byteLength(JSON.stringify(value), "utf8") > MAX_CLOUD_BYTES) fail("пакет превышает 100 МБ");
   return value;
 }
 
-function createCloudPublication({ doctors, pages, accounts = [], appVersion, version = 1, pinSync }) {
+function createCloudPublication({ doctors, pages, accounts = [], appVersion, version = 1, pinSync, leadership }) {
   const publication = { format: CLOUD_FORMAT, version, createdAt: new Date().toISOString(), appVersion,
     security: { patientRegistryIncluded: false, rawExportsIncluded: false }, doctors, accounts, ...(pinSync ? { pinSync } : {}),
+    ...(leadership ? { leadership } : {}),
     pages: pages.map(page => { const cleaned = version === 3 ? { ...page } : { ...page, html: sanitizeReportHtml(page.html) }; return { ...cleaned, pageId: pageId(cleaned) }; }),
   };
   return validateCloudPublication(publication);

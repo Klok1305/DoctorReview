@@ -640,6 +640,12 @@ textarea {
 }
 label.fld { display: block; margin-bottom: 10px; font-size: 13px; }
 label.fld > span { display: block; color: var(--muted); margin-bottom: 3px; }
+.leadership-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
+.leadership-filters .fld { min-width: 0; margin-bottom: 0; }
+.leadership-filters select { width: 100%; }
+.leadership-summary { max-width: 92ch; white-space: pre-line; line-height: 1.55; }
+#leadershipPrepare[hidden], #leadershipCalculationStatus:empty, #leadershipSummary:empty { display: none; }
+#leadershipComment { font-family: inherit; resize: vertical; }
 .kpi {
   background: var(--card);
   border: 1px solid var(--line);
@@ -1433,6 +1439,7 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
     <button data-tab="department">🏥 Отделение</button>
     <button data-tab="dept">🩺 Специализации</button>
     <button data-tab="doctor">👤 Врач</button>
+    <button data-tab="leadership" class="desktop-only hidden">📝 Выводы</button>
     <button data-tab="settings">⚙️ Настройки</button>
   </nav>
   <div class="header-status" id="headerStatus"></div>
@@ -1459,6 +1466,7 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
     Загружайте сюда выгрузки из 1С (.xls / .xlsx) — можно <b>пачкой, папкой или ZIP-архивом</b>, сразу за несколько месяцев.
     Поддерживаются отчёты: <b>выработка</b> и <b>возвращаемость пациентов и КБ</b> (по врачу),
     <b>возвращаемость первички</b>, <b>пациенты по врачам с источником и первичностью</b>, <b>простой сотрудников</b>, <b>собственная запись в 1С</b> (общие).
+    Отзывы по площадкам можно загрузить из HTML-отчёта за месяц.
     Тип отчёта, врач и период определяются автоматически по содержимому — имена файлов не важны.
     Добавьте все партии, затем нажмите «Обработать выгрузки».
   </div>
@@ -1473,7 +1481,7 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
     <div class="small muted" id="importProgress" role="status" aria-live="polite"></div>
     <progress id="importProgressBar" aria-label="Ход импорта" hidden></progress>
   </div>
-  <input type="file" id="fileInput" multiple accept=".xls,.xlsx,.json,.zip" class="hidden">
+  <input type="file" id="fileInput" multiple accept=".xls,.xlsx,.html,.htm,.json,.zip" class="hidden">
   <input type="file" id="dirInput" webkitdirectory class="hidden">
   <div class="toolbar" style="margin-top:14px">
     <button class="btn primary" id="btnProcessImports" type="button" disabled>Обработать выгрузки</button>
@@ -1657,6 +1665,7 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
       <div class="notice blue"><b>Заведующие:</b> в режиме «Только выбранные врачи» заведующий получит свою личную страницу и выбранные сводные своего отделения и специализации. Второй режим дополнительно включит отчёты сотрудников управляемых отделений. Уволенные сотрудники исключаются из публикации.</div>
       <div class="notice blue viewer-export-admin-access"><b>Вход администратора в HTML:</b> подтвердите действующий администраторский PIN Viewer. Он зашифрует отдельный полный каталог всех отчётов, включённых в файл, и не будет сохранён открытым текстом.
         <label class="fld"><span>Администраторский PIN Viewer</span><input id="viewerExportAdminPin" type="password" inputmode="numeric" minlength="6" maxlength="12" autocomplete="off" placeholder="6–12 цифр"></label>
+        <label><input id="viewerExportLeadership" type="checkbox"> Включить выводы руководству в HTML</label>
       </div>
       <div class="notice bad hidden" id="viewerExportError"></div>
     </div>
@@ -1668,6 +1677,45 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
     </div>
   </div>
 </dialog>
+
+<section id="page-leadership" class="page">
+  <div class="card">
+    <h2>Выводы по отчётам</h2>
+    <div class="leadership-filters">
+      <label class="fld"><span>Месяц</span><select id="leadershipPeriod"></select></label>
+      <label class="fld"><span>Уровень</span><select id="leadershipScope">
+        <option value="department">Отделение</option>
+        <option value="specialization">Специализация</option>
+        <option value="doctor">Врач</option>
+      </select></label>
+      <label class="fld"><span>Отчёт</span><select id="leadershipSubject"></select></label>
+    </div>
+    <p id="leadershipEmpty" class="muted" role="status" hidden></p>
+  </div>
+  <div id="leadershipBody" hidden>
+    <article class="card">
+      <h3 id="leadershipTitle"></h3>
+      <p id="leadershipSummary" class="leadership-summary" aria-live="polite"></p>
+      <p id="leadershipCalculationStatus" class="small muted" role="status"></p>
+      <button id="leadershipPrepare" class="btn mini" type="button" hidden>К подготовке отчётов</button>
+    </article>
+    <article class="card">
+      <h3>Повторяющиеся темы в выводах</h3>
+      <p class="small muted">Сопоставляются сохранённые выводы по врачам этой выборки до выбранного месяца включительно. Рядом с темой показано число выводов, где она встречается.</p>
+      <ul id="leadershipThemes"></ul>
+      <p id="leadershipNoThemes" class="small muted">В сохранённых выводах пока мало повторений для общей темы.</p>
+    </article>
+    <div class="card">
+      <label class="fld"><span>Мой комментарий</span>
+        <textarea id="leadershipComment" rows="5" maxlength="10000" placeholder="Добавьте собственный вывод о выбранном периоде"></textarea>
+      </label>
+      <div class="toolbar">
+        <button id="leadershipSaveComment" class="btn primary" type="button">Сохранить комментарий</button>
+        <span id="leadershipCommentStatus" class="small muted" role="status"></span>
+      </div>
+    </div>
+  </div>
+</section>
 
 <section id="page-settings" class="page">
   <h2>Настройки</h2>
@@ -5235,9 +5283,163 @@ async function readXlsxRows(file) {
   });
 }
 
+function isReputationFile(name) {
+  return /\.html?$/i.test(name);
+}
+
+function isImportReport(name) {
+  return /\.xlsx?$/i.test(name) || isReputationFile(name);
+}
+
+function reputationImportFields() {
+  return [...REPUTATION_PLATFORMS.flatMap(({ key }) => [key, key + "Reviews"]), "reviews", "reviewsMinimum"];
+}
+
+function parseReputationHtml(html) {
+  // Содержимое шаблона остаётся вне страницы: нужны только тексты ячеек.
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const periods = new Set();
+  for (const heading of template.content.querySelectorAll("h1,title")) {
+    const period = cellStr(heading.textContent).match(/(?:^|\s)за\s+([а-яё]+)\s+(\d{4})(?!\d)/i);
+    if (!period) continue;
+    const month = MONTH_NAMES.findIndex(name => normFio(name) === normFio(period[1])) + 1;
+    if (month) periods.add(period[2] + "-" + String(month).padStart(2, "0"));
+  }
+  if (periods.size !== 1) throw new Error("Укажите один отчётный месяц и год в заголовке отчёта об отзывах");
+  const [monthKey] = periods;
+  const month = normFio(MONTH_NAMES[Number(monthKey.slice(-2)) - 1]);
+  const platformKey = new Map(REPUTATION_PLATFORMS.map(({ key, name }) => [normFio(name).replace(/ /g, ""), key]));
+  platformKey.set("докту", "doctu");
+
+  const maps = [];
+  for (const table of template.content.querySelectorAll("table")) {
+    const headers = table.tHead?.rows;
+    if (headers?.length !== 2) continue;
+    const groups = [...headers[0].cells];
+    if (groups.length !== REPUTATION_PLATFORMS.length + 2 || normFio(groups[0].textContent) !== "фио"
+        || normFio(groups[1].textContent) !== "филиалы") continue;
+    const fields = [...headers[1].cells].map(cell => normFio(cell.textContent));
+    const keys = groups.slice(2).map(group => platformKey.get(normFio(group.textContent).replace(/ /g, "")));
+    if (fields.length !== keys.length * 3 || new Set(keys).size !== keys.length
+        || keys.some((key, index) => !key || groups[index + 2].colSpan !== 3
+          || fields[index * 3] !== "рейтинг" || fields[index * 3 + 1] !== "всего" || fields[index * 3 + 2] !== month)) continue;
+    maps.push({ keys, rows: [...table.tBodies].flatMap(body => [...body.rows]) });
+  }
+  if (maps.length !== 1) throw new Error("Нужна одна таблица по четырём площадкам с колонками «Рейтинг», «Всего» и месяцем из заголовка");
+  const [{ keys, rows }] = maps;
+  if (!rows.length) throw new Error("Таблица отзывов пуста");
+
+  const data = rows.map((row, index) => {
+    const cells = [...row.cells].map(cell => cellStr(cell.textContent));
+    const name = cells[0];
+    if (cells.length !== 2 + keys.length * 3 || fioTokens(name).length < 2) {
+      throw new Error(`Некорректная строка врача №${index + 1} в таблице отзывов`);
+    }
+    const number = (text, maximum, allowMinimum = false) => {
+      const clean = text.replace(/\s/g, "");
+      if (/^(?:н\/д|[—–-])?$/i.test(clean)) return null;
+      const exact = !clean.startsWith("≥");
+      const value = Number(clean.replace(/^≥/, "").replace(",", "."));
+      const valid = maximum != null ? /^[0-9](?:[.,]\d+)?$/.test(clean) && value <= maximum
+        : /^≥?\d+$/.test(clean) && Number.isSafeInteger(value) && (exact || allowMinimum);
+      if (!valid) throw new Error(`Некорректный показатель репутации в строке №${index + 1}`);
+      return { value, exact };
+    };
+    const values = {};
+    const monthly = keys.map((key, offset) => {
+      const col = 2 + offset * 3;
+      values[key] = number(cells[col], 5)?.value ?? null;
+      values[key + "Reviews"] = number(cells[col + 1])?.value ?? null;
+      return number(cells[col + 2], null, true);
+    });
+    const total = monthly.reduce((sum, item) => sum + (item?.value ?? 0), 0);
+    if (!Number.isSafeInteger(total)) throw new Error(`Сумма новых отзывов слишком велика в строке №${index + 1}`);
+    const complete = monthly.every(item => item?.exact === true);
+    values.reviews = complete ? total : null;
+    values.reviewsMinimum = !complete && monthly.some(Boolean) ? total : null;
+    return { name, values };
+  });
+  return { monthKey, data };
+}
+
+function applyReputationImport(html, log, options) {
+  const { monthKey, data } = parseReputationHtml(html);
+  log.month = monthKey;
+  log.period = monthLabel(monthKey);
+
+  const doctorNames = new Map();
+  for (const [id, doctor] of Object.entries(DB.doctors)) {
+    for (const label of [doctor.name, ...(Array.isArray(doctor.aliases) ? doctor.aliases : [])]) {
+      const name = normFio(label);
+      if (!name.includes(" ")) continue;
+      if (!doctorNames.has(name)) doctorNames.set(name, new Set());
+      doctorNames.get(name).add(id);
+    }
+  }
+  const rowsByDoctor = new Map();
+  const unmatched = [];
+  for (const row of data) {
+    const match = doctorNames.get(normFio(row.name));
+    if (match?.size !== 1) { unmatched.push(row.name); continue; }
+    const [id] = match;
+    if (!rowsByDoctor.has(id)) rowsByDoctor.set(id, []);
+    rowsByDoctor.get(id).push(row);
+  }
+
+  const records = DB.months[monthKey]?.manual6 || {};
+  const fields = reputationImportFields();
+  const previous = Object.create(null);
+  const changes = [];
+  let noData = 0;
+  for (const [id, rows] of rowsByDoctor) {
+    if (rows.length !== 1) { unmatched.push(...rows.map(row => row.name)); continue; }
+    const [{ values }] = rows;
+    if (fields.every(key => values[key] == null)) { noData++; continue; }
+    const existing = Object.hasOwn(records, id) ? records[id] : {};
+    if (fields.every(key => (existing[key] ?? null) === values[key])) continue;
+    previous[id] = Object.fromEntries([...fields, "reviewImportId"].filter(key => Object.hasOwn(existing, key)).map(key => [key, existing[key]]));
+    changes.push([id, { ...existing, ...values }]);
+  }
+  const skipped = unmatched.length ? `; не сопоставлено по ФИО: ${unmatched.length} (${unmatched.slice(0, 5).join(", ")}${unmatched.length > 5 ? " и другие" : ""})` : "";
+  const empty = noData ? `; без подтверждённых данных: ${noData}` : "";
+  log.doctor = `карточек: ${changes.length}`;
+  if (!changes.length) {
+    log.status = "пропущено";
+    if (!unmatched.length && noData < data.length) log.skipReason = "identical";
+    log.note = (log.skipReason === "identical" ? "В базе уже есть идентичные данные" : "Нет новых данных для карточек") + skipped + empty;
+    return;
+  }
+  if (Object.values(previous).some(entry => fields.some(key => entry[key] != null))
+      && !acceptSlotReplacement(`Отзывы · ${log.period} · карточек: ${changes.length}`, previous, changes, log, options)) {
+    log.note += skipped + empty;
+    return;
+  }
+
+  const importId = crypto.randomUUID();
+  const m = ensureMonth(monthKey);
+  m.manual6 = { ...m.manual6, ...Object.fromEntries(changes.map(([id, values]) => [id, { ...values, reviewImportId: importId }])) };
+  log.slot = { t: "reputation", mk: monthKey, importId, previous };
+  log.status = "загружено";
+  log.note = `Обновлены карточки: ${changes.length}` + skipped + empty;
+}
+
 async function processFile(file, options = {}) {
   const log = { name: file.name, type: null, doctor: null, period: null, month: null, status: "ошибка", note: "" };
   try {
+    if (isReputationFile(file.name)) {
+      log.type = "reputation";
+      if (options.onlyType && options.onlyType !== log.type) {
+        log.status = "пропущено";
+        log.skipReason = "filtered-type";
+        log.note = "Другой тип отчёта — данные не изменены";
+        return log;
+      }
+      const html = await file.text();
+      if (fileImportCancelRequested) throw xlsxParseAbortError();
+      applyReputationImport(html, log, options);
+      return finalizeFileLog(log);
+    }
     const { rows, ws } = await readXlsxRows(file);
     const type = detectReportType(rows);
     if (!type) throw new Error("не удалось распознать тип отчёта 1С");
@@ -5377,7 +5579,7 @@ async function expandZips(fileList, archives) {
         for (const [path, entry] of Object.entries(zip.files)) {
           if (fileImportCancelRequested) return out;
           if (entry.dir) continue;
-          if (!/\.(xls|xlsx|json)$/i.test(path)) continue;
+          if (!isImportReport(path) && !/\.json$/i.test(path)) continue;
           const blob = await entry.async("blob");
           const extracted = new File([blob], path.split("/").pop());
           if (DESKTOP_API) {
@@ -5531,12 +5733,12 @@ async function handleFilesBatch(fileList, options = {}) {
   const archives = new Map();
   const expanded = await expandZips(fileList, archives);
   if (fileImportCancelRequested) return;
-  let files = expanded.filter(f => /\.(xls|xlsx)$/i.test(f.name));
+  let files = expanded.filter(f => isImportReport(f.name));
   const jsons = expanded.filter(f => /\.json$/i.test(f.name));
   const archiveByMember = new Map();
   if (options.onFileHandled) {
     for (const [archive, members] of archives) {
-      const reports = members.filter(file => /\.(xls|xlsx)$/i.test(file.name));
+      const reports = members.filter(file => isImportReport(file.name));
       const state = { file: archive, remaining: reports.length };
       if (!state.remaining) options.onFileHandled(archive);
       for (const report of reports) archiveByMember.set(report, state);
@@ -5547,7 +5749,7 @@ async function handleFilesBatch(fileList, options = {}) {
     if (!archive || --archive.remaining === 0) options.onFileHandled?.(archive ? archive.file : file);
   };
   if (jsons.length === 1 && !files.length) { importDBFile(jsons[0]); return; }
-  if (!files.length) { toast("Не найдено файлов .xls/.xlsx (в папках и архивах — тоже)", true); return; }
+  if (!files.length) { toast("Не найдено выгрузок Excel или HTML с отзывами", true); return; }
   let duplicateSkipped = 0;
   if (DESKTOP_API) {
     const unique = [];
@@ -5567,6 +5769,7 @@ async function handleFilesBatch(fileList, options = {}) {
     return;
   }
   let ok = 0, err = 0, skipped = duplicateSkipped;
+  let loadedExcel = false;
   let batchId = null;
   if (DESKTOP_API) {
     if (!await saveLocal()) throw new Error("Текущая база не сохранена; импорт отменён");
@@ -5629,8 +5832,10 @@ async function handleFilesBatch(fileList, options = {}) {
         if (typeof clearMetricsCache === "function") clearMetricsCache();
         return false;
       }
-      if (log.status === "загружено") ok++;
-      else if (log.status === "пропущено") skipped++;
+      if (log.status === "загружено") {
+        ok++;
+        if (!isReputationFile(f.name)) loadedExcel = true;
+      } else if (log.status === "пропущено") skipped++;
       else err++;
       return true;
       });
@@ -5657,7 +5862,7 @@ async function handleFilesBatch(fileList, options = {}) {
       toast("Не удалось записать итог импорта: " + error.message, true);
     }
   }
-  if (!DESKTOP_API && ok && !fileImportCancelRequested && typeof prepareSpecializationYear === "function") {
+  if (!DESKTOP_API && loadedExcel && !fileImportCancelRequested && typeof prepareSpecializationYear === "function") {
     const month = DB.months[UI.deptMonth] ? UI.deptMonth : monthKeysSorted().at(-1);
     if (month) {
       const label = `Готовим сводки специализаций за ${month.slice(0, 4)} год`;
@@ -6666,10 +6871,11 @@ function reputationSummary(raw) {
   const counted = platforms.filter(item => item.reviews != null);
   const nps = Number.isFinite(raw.nps) && raw.nps >= -100 && raw.nps <= 100 ? raw.nps : null;
   const reviews = Number.isFinite(raw.reviews) && raw.reviews >= 0 ? raw.reviews : null;
+  const reviewsMinimum = reviews == null && Number.isSafeInteger(raw.reviewsMinimum) && raw.reviewsMinimum >= 0 ? raw.reviewsMinimum : null;
   const knownReviews = counted.reduce((sum, item) => sum + item.reviews, 0);
   return {
     avgRating: ratings.length ? ratings.reduce((a, b) => a + b, 0) / ratings.length : null,
-    nps, reviews, platforms,
+    nps, reviews, reviewsMinimum, platforms,
     totalReviews: counted.length === platforms.length ? knownReviews : null,
     knownReviews: counted.length ? knownReviews : null,
     reviewCoverage: { covered: counted.length, expected: platforms.length, complete: counted.length === platforms.length },
@@ -7081,6 +7287,16 @@ function doctorsInMonth(monthKey) {
 }
 function coreDoctorsInMonth(monthKey) {
   return doctorsInMonth(monthKey);
+}
+function doctorHasReputationData(docId, monthKey) {
+  return Object.values(DB.months[monthKey]?.manual6?.[docId] || {}).some(Number.isFinite);
+}
+function personalDoctorsInMonth(monthKey) {
+  const workDoctors = coreDoctorsInMonth(monthKey);
+  if (viewerReportDoctorScope) return workDoctors;
+  const reputationDoctors = Object.keys(DB.months[monthKey]?.manual6 || {})
+    .filter(id => Object.hasOwn(DB.doctors, id) && doctorHasReputationData(id, monthKey));
+  return [...new Set([...workDoctors, ...reputationDoctors])];
 }
 function doctorsForScopeInMonth(monthKey, scoped = false) {
   return doctorsInMonth(monthKey);
@@ -7950,11 +8166,13 @@ function reportCalculationJob(tab) {
   select.innerHTML = months.map(key => `<option value="${key}" ${key === month ? "selected" : ""}>${monthLabel(key)}</option>`).join("");
   select.disabled = false;
   if (tab === "doctor") {
-    const core = coreDoctorsInMonth(month), ids = sortDoctorIdsAlphabetically(core.length ? core : doctorsInMonth(month));
+    const ids = sortDoctorIdsAlphabetically(personalDoctorsInMonth(month));
     if (!ids.includes(UI.docId)) UI.docId = ids[0];
     const doctors = document.getElementById("docSelect");
     doctors.innerHTML = ids.map(id => `<option value="${esc(id)}" ${id === UI.docId ? "selected" : ""}>${esc(doctorName(id))}</option>`).join("");
     doctors.disabled = !ids.length;
+    const exportButton = document.getElementById("btnExportMobilePublication");
+    if (exportButton) exportButton.disabled = !UI.docId || !doctorHasDashboardData(UI.docId, month);
     return UI.docId ? { tab, month, doctorId: UI.docId } : null;
   }
   if (tab === "department") {
@@ -8128,9 +8346,11 @@ function desktopReportSelection(job) {
 }
 
 function showUnpreparedReport(body, job, draw, key, message) {
+  const reputation = job.tab === "doctor" && doctorHasReputationData(job.doctorId, job.month)
+    ? doctorReputationHtml(job.doctorId, job.month) : "";
   body.innerHTML = `<div class="card"><p role="status">${esc(message)}</p>
     <div class="toolbar"><button type="button" class="btn primary" data-prepare-reports>К подготовке отчётов</button>
-    <button type="button" class="btn" data-calculate-report>Рассчитать этот отчёт</button></div></div>`;
+    <button type="button" class="btn" data-calculate-report>Рассчитать этот отчёт</button></div></div>${reputation}`;
   body.querySelector("[data-prepare-reports]").addEventListener("click", () => switchTab("data"));
   body.querySelector("[data-calculate-report]").addEventListener("click", () => renderCalculatedReport(job, draw, body, key));
 }
@@ -8196,7 +8416,7 @@ function renderPreparedReport(tab, draw) {
   if (!desktop && tab === "dept") return renderPreparedSpecialization(draw, tab);
   if (UI.reportEager || (!desktop && eager)) return draw();
   const job = reportCalculationJob(tab);
-  if (!job) return draw();
+  if (!job || (tab === "doctor" && !doctorHasDashboardData(job.doctorId, job.month))) return draw();
   const key = JSON.stringify([metricsCalculationRevision, job]);
   const ready = preparedDesktopReports.get(key);
   if (ready) {
@@ -8773,6 +8993,331 @@ function cloudGroupReport(item, monthKey, comments, doctors) {
 
 </script>
 <script>
+"use strict";
+
+const LEADERSHIP_COMMENT_LIMIT = 10000;
+const LEADERSHIP_THEMES = [
+  { label: "Связь выручки с визитами и средним чеком", pattern: /(?:выручк|экономик)/u, context: /(?:визит|посещен|средн[а-я]* чек)/u },
+  { label: "Возвращаемость и повторная запись", pattern: /(?:возвращаем|повторн[а-я]* (?:визит|запис)|первичн[а-я]* пациент)/u },
+  { label: "Загрузка расписания и свободные окна", pattern: /(?:загрузк[а-я]* расписан|свободн[а-я]* ок(?:но|на|он)|(?:^|[^а-я])просто(?:и|й|ев|ями?)|загрузк[а-я]* прием)/u },
+  { label: "Клиентская база и удержание", pattern: /(?:клиентск[а-я]* баз|удержани|активн[а-я]* пациент|потерянн[а-я]* пациент|реактивац)/u },
+  { label: "Направления между специалистами", pattern: /(?:перенаправлен|междисциплинар|выполнен[а-я]* назначен|конверси[а-я]* назначен)/u },
+  { label: "Репутация и обратная связь", pattern: /(?:отзыв|репутаци|рейтинг|\bnps\b)/u },
+];
+
+function leadershipDoctorAvailable(id, periodKey) {
+  return Boolean(DB.doctors[id]) && DB.doctors[id].dismissed !== true
+    && (!viewerReportDoctorScope || viewerReportDoctorScope.has(id)) && doctorHasDashboardData(id, periodKey);
+}
+
+function leadershipDoctorIds(periodKey, scopeType, scopeId) {
+  if (scopeType === "doctor") return leadershipDoctorAvailable(scopeId, periodKey) ? [scopeId] : [];
+  const ids = Object.keys(DB.months[periodKey]?.vyrabotka || {}).filter(id => leadershipDoctorAvailable(id, periodKey));
+  if (scopeType === "department") return ids.filter(id => resolvedDepartmentName(id) === scopeId);
+  if (scopeType === "specialization") return ids.filter(id => resolvedSpecializationName(id) === scopeId);
+  return [];
+}
+
+function leadershipConclusionSelections(periodKey) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey) || !DB.months[periodKey]) return [];
+  const doctors = doctorsInMonth(periodKey).filter(id => leadershipDoctorAvailable(id, periodKey));
+  const namedScopes = (scopeType, getName) => [...new Set(doctors.map(getName).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b, "ru"))
+    .map(scopeId => ({ periodKey, scopeType, scopeId, title: scopeId }));
+  return [
+    ...namedScopes("department", resolvedDepartmentName),
+    ...namedScopes("specialization", resolvedSpecializationName),
+    ...doctors.map(scopeId => ({ periodKey, scopeType: "doctor", scopeId, title: doctorName(scopeId) })),
+  ];
+}
+
+function leadershipCommentKey({ periodKey, scopeType, scopeId }) {
+  return JSON.stringify(["leadership", periodKey, scopeType, scopeId]);
+}
+
+function leadershipNoteText(value) {
+  if (typeof value === "string") return value.trim();
+  return value?.format === "rich-v1" && typeof value.text === "string" ? value.text.trim() : "";
+}
+
+function leadershipNotesByDoctor() {
+  const byDoctor = new Map();
+  for (const [key, value] of Object.entries(DB.dynamicNotes || {})) {
+    const match = /^doctor\|(\d{4}-(?:0[1-9]|1[0-2]))\|(.+)$/.exec(key);
+    if (!match) continue;
+    const [, periodKey, doctorId] = match;
+    if (!leadershipDoctorAvailable(doctorId, periodKey)) continue;
+    const text = leadershipNoteText(value).normalize("NFKC").toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ");
+    if (!text) continue;
+    if (!byDoctor.has(doctorId)) byDoctor.set(doctorId, []);
+    byDoctor.get(doctorId).push({ periodKey, text });
+  }
+  return byDoctor;
+}
+
+function leadershipThemes(periodKey, doctorIds, notesByDoctor) {
+  const notes = new Set();
+  for (const doctorId of doctorIds) {
+    for (const note of notesByDoctor.get(doctorId) || []) {
+      if (note.periodKey <= periodKey) notes.add(note.text);
+    }
+  }
+  const fragments = [...notes].map(note => note.split(/[.!?;]+\s+/u));
+  return LEADERSHIP_THEMES.map(({ label, pattern, context }) => ({
+    label,
+    count: fragments.filter(parts => parts.some(part => pattern.test(part) && (!context || context.test(part)))).length,
+  })).filter(theme => theme.count >= 2).sort((a, b) => b.count - a.count).slice(0, 4);
+}
+
+function leadershipMetrics(doctorIds, periodKey, prepared) {
+  const rows = doctorIds.map(id => prepared === undefined
+    ? computeMetrics(id, periodKey)
+    : prepared?.metrics?.get(JSON.stringify([id, periodKey])));
+  if (!rows.length || rows.some(row => !row)) return null;
+  const sum = get => {
+    const values = rows.map(get);
+    return values.every(Number.isFinite) ? values.reduce((total, value) => total + value, 0) : null;
+  };
+  const sales = sum(row => row.econ?.sales);
+  const visits = sum(row => row.traffic?.visits);
+  const busy = sum(row => row.loyalty?.sched?.busyMin);
+  const capacity = sum(row => row.loyalty?.sched?.normaMin);
+  const ratingSum = sum(row => row.rep?.avgRating);
+  return {
+    sales,
+    visits,
+    visitCheck: sales != null && visits > 0 ? sales / visits : null,
+    load: rows.length === 1 ? rows[0].loyalty?.sched?.pct : busy != null && capacity > 0 ? busy / capacity * 100 : null,
+    rating: ratingSum == null ? null : ratingSum / rows.length,
+    reviews: sum(row => row.rep?.reviews),
+  };
+}
+
+function leadershipSummary(current, previous, profile, comparableRoster) {
+  const metrics = [
+    { key: "sales", label: "Собственная выручка", format: fmtMoney, goal: "revenue" },
+    { key: "visits", label: "Число визитов", format: fmtNum },
+    { key: "visitCheck", label: "Средний чек за визит", format: fmtMoney },
+    { key: "load", label: "Загрузка расписания", format: fmtPct, goal: "schedLoad", points: true },
+    { key: "rating", label: "Средний рейтинг площадок", format: value => fmtNum(value, 2), goal: "rating" },
+    { key: "reviews", label: "Новые отзывы", format: fmtNum, goal: "reviews" },
+  ];
+  const available = metrics.filter(({ key }) => Number.isFinite(current?.[key]));
+  if (!available.length) return "Для числового вывода пока недостаточно данных за выбранный период.";
+  const facts = available.map(({ key, label, format }) => `${label} — ${format(current[key])}.`);
+  const changes = available.flatMap(({ key, label, points }) => {
+    const reference = previous?.[key];
+    if (!Number.isFinite(reference) || (!points && reference <= 0)) return [];
+    const diff = current[key] - reference;
+    const delta = points ? diff : diff / reference * 100;
+    if (Math.abs(delta) < 0.1) return [];
+    return [{ label, amount: delta, text: points ? `${fmtNum(delta, 1)} п. п.` : fmtPct(delta) }];
+  }).sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)).slice(0, 3);
+  if (changes.length) facts.push(`Изменения к предыдущему месяцу — ${changes.map(change =>
+    `${change.label.toLocaleLowerCase("ru")} ${change.amount > 0 ? "+" : ""}${change.text}`).join(", ")}.`);
+  if (!comparableRoster) facts.push("Состав специалистов по месяцам различается. Для сравнения нужна одинаковая выборка.");
+
+  const goals = profile?.scoring?.benchmarks || {};
+  const misses = available.flatMap(({ key, label, goal, format }) => {
+    const target = goal ? Number(goals[goal]) : NaN;
+    return Number.isFinite(target) && target > 0 && current[key] < target
+      ? [{ label, target: format(target), value: format(current[key]), gap: (target - current[key]) / target }]
+      : [];
+  }).sort((a, b) => b.gap - a.gap).slice(0, 2);
+  if (misses.length) facts.push(`Приоритет для разбора — отклонение от заданных целей. ${misses.map(item =>
+    `${item.label} — ${item.value} при цели ${item.target}.`).join(" ")}`);
+  return facts.join(" ");
+}
+
+function buildLeadershipConclusion({ periodKey, scopeType, scopeId }, { prepared, notesByDoctor } = {}) {
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey)) return null;
+  const ids = leadershipDoctorIds(periodKey, scopeType, scopeId);
+  if (!ids.length) return null;
+  const selection = { periodKey, scopeType, scopeId, title: scopeType === "doctor" ? doctorName(scopeId) : scopeId };
+  const previousMonth = prevMonthKey(periodKey);
+  const previousIds = leadershipDoctorIds(previousMonth, scopeType, scopeId);
+  const sameRoster = !previousIds.length || (previousIds.length === ids.length && previousIds.every(id => ids.includes(id)));
+  const profile = scopeType === "doctor" ? profileForDoctor(scopeId)
+    : scopeType === "department" ? departmentProfile(scopeId) : deptProfile(scopeId);
+  return {
+    ...selection,
+    summary: leadershipSummary(leadershipMetrics(ids, periodKey, prepared),
+      sameRoster ? leadershipMetrics(previousIds, previousMonth, prepared) : null, profile, sameRoster),
+    themes: leadershipThemes(periodKey, ids, notesByDoctor ?? leadershipNotesByDoctor()),
+    comment: leadershipNoteText(DB.dynamicNotes?.[leadershipCommentKey(selection)]),
+  };
+}
+
+async function saveLeadershipComment(selection, value) {
+  const notes = DB.dynamicNotes ||= {};
+  const key = leadershipCommentKey(selection);
+  const text = value.trim().slice(0, LEADERSHIP_COMMENT_LIMIT);
+  const old = notes[key];
+  if (text) notes[key] = text;
+  else delete notes[key];
+  try {
+    if (await saveLocal({ dynamicNotes: true })) return true;
+  } catch (error) {
+    console.warn("Leadership comment save:", error);
+  }
+  if (old === undefined) delete notes[key];
+  else notes[key] = old;
+  return false;
+}
+
+const leadershipDrafts = new Map();
+const leadershipSaving = new Set();
+let leadershipEditorNotes = null;
+let leadershipSelection = null;
+let leadershipRead = null;
+
+function cancelLeadershipRead() {
+  if (!leadershipRead) return;
+  if (leadershipRead.requested) DESKTOP_API.cancelBackgroundOperation?.(leadershipRead.operationId)?.catch(() => {});
+  leadershipRead = null;
+}
+
+function renderLeadershipComment() {
+  const field = document.getElementById("leadershipComment");
+  const button = document.getElementById("leadershipSaveComment");
+  const status = document.getElementById("leadershipCommentStatus");
+  const key = leadershipCommentKey(leadershipSelection);
+  const saving = leadershipSaving.has(key);
+  const dirty = leadershipDrafts.has(key);
+  field.value = leadershipDrafts.get(key) ?? leadershipNoteText(DB.dynamicNotes?.[key]);
+  button.disabled = saving || !dirty;
+  status.textContent = saving ? "Сохраняется…" : dirty ? "Есть несохранённые изменения" : "";
+}
+
+function renderLeadershipConclusion(conclusion, status) {
+  document.getElementById("leadershipSummary").textContent = conclusion.summary;
+  document.getElementById("leadershipCalculationStatus").textContent = status;
+  document.getElementById("leadershipPrepare").hidden = !status;
+  const list = document.getElementById("leadershipThemes");
+  list.replaceChildren(...conclusion.themes.map(theme => {
+    const item = document.createElement("li");
+    item.textContent = `${theme.label} · ${fmtNum(theme.count)}`;
+    return item;
+  }));
+  list.hidden = !conclusion.themes.length;
+  document.getElementById("leadershipNoThemes").hidden = Boolean(conclusion.themes.length);
+}
+
+async function renderLeadership() {
+  if (!DESKTOP_API) return;
+  cancelLeadershipRead();
+  if (leadershipEditorNotes !== DB.dynamicNotes) {
+    leadershipEditorNotes = DB.dynamicNotes;
+    leadershipDrafts.clear();
+    leadershipSaving.clear();
+  }
+  const selects = { period: document.getElementById("leadershipPeriod"), scope: document.getElementById("leadershipScope"),
+    subject: document.getElementById("leadershipSubject") };
+  const periods = monthKeysSorted();
+  const periodKey = periods.includes(selects.period.value) ? selects.period.value : periods.at(-1);
+  selects.period.replaceChildren(...periods.map(period => new Option(monthLabel(period), period)));
+  if (periodKey) selects.period.value = periodKey;
+  const subjects = periodKey ? leadershipConclusionSelections(periodKey) : [];
+  const scopeType = selects.scope.value;
+  const matching = subjects.filter(row => row.scopeType === scopeType);
+  const selected = matching.find(row => row.scopeId === selects.subject.value) || matching[0];
+  selects.subject.replaceChildren(...matching.map(row => new Option(row.title, row.scopeId)));
+  if (selected) selects.subject.value = selected.scopeId;
+  selects.period.disabled = !periods.length;
+  selects.scope.disabled = !periods.length;
+  selects.subject.disabled = !selected;
+  leadershipSelection = selected || null;
+  document.getElementById("leadershipBody").hidden = !selected;
+  const empty = document.getElementById("leadershipEmpty");
+  empty.hidden = Boolean(selected);
+  empty.textContent = periods.length ? "За выбранный период нет отчётов этого уровня." : "Загрузите данные на вкладке «Данные».";
+  if (!selected) return;
+
+  document.getElementById("leadershipTitle").textContent = selected.title;
+  renderLeadershipComment();
+  const notesByDoctor = leadershipNotesByDoctor();
+  const withoutMetrics = buildLeadershipConclusion(selected, { prepared: null, notesByDoctor });
+  renderLeadershipConclusion({ ...withoutMetrics, summary: "" }, "");
+  const calculationStatus = document.getElementById("leadershipCalculationStatus");
+  calculationStatus.textContent = "Загружаются готовые расчёты…";
+  const request = { operationId: crypto.randomUUID(), requested: false };
+  leadershipRead = request;
+  const revision = metricsCalculationRevision;
+  try {
+    while (desktopWriterPromise) await desktopWriterPromise;
+    if (leadershipRead !== request) return;
+    if (desktopSnapshotNeeded) {
+      renderLeadershipConclusion(withoutMetrics, "Сохраните рабочую базу на вкладке «Данные», чтобы открыть готовые расчёты.");
+      return;
+    }
+    const requestedRevision = desktopDataRevision;
+    request.requested = true;
+    const result = await DESKTOP_API.readPreparedReport({ operationId: request.operationId, selection: {
+      month: periodKey, previousMonth: prevMonthKey(periodKey), doctorIds: leadershipDoctorIds(periodKey, scopeType, selected.scopeId),
+      groups: [], activityKeys: [], primaryDoctorId: null,
+    } });
+    request.requested = false;
+    if (result.dataRevision > desktopDataRevision && desktopWriterPromise) await desktopWriterPromise;
+    if (leadershipRead !== request) return;
+    if (revision !== metricsCalculationRevision) return renderLeadership();
+    if (!result.prepared || !Number.isInteger(result.dataRevision) ||
+        result.dataRevision < requestedRevision || result.dataRevision > desktopDataRevision) {
+      if (result.needsRepair) reportYearsNeedingRepair.add(periodKey.slice(0, 4));
+      renderLeadershipConclusion(withoutMetrics, "Для вывода по показателям подготовьте отчёты на вкладке «Данные».");
+      return;
+    }
+    renderLeadershipConclusion(buildLeadershipConclusion(selected, { prepared: result.prepared, notesByDoctor }), "");
+  } catch (error) {
+    if (leadershipRead !== request) return;
+    console.warn("Leadership report:", error);
+    renderLeadershipConclusion(withoutMetrics, "Не удалось открыть готовые расчёты.");
+  } finally {
+    if (leadershipRead === request) leadershipRead = null;
+  }
+}
+
+function bindLeadershipControls() {
+  for (const id of ["leadershipPeriod", "leadershipScope", "leadershipSubject"]) {
+    document.getElementById(id).addEventListener("change", renderLeadership);
+  }
+  document.getElementById("leadershipPrepare").addEventListener("click", () => switchTab("data"));
+  const field = document.getElementById("leadershipComment");
+  const status = document.getElementById("leadershipCommentStatus");
+  const button = document.getElementById("leadershipSaveComment");
+  field.addEventListener("input", () => {
+    if (!leadershipSelection) return;
+    const key = leadershipCommentKey(leadershipSelection);
+    const dirty = field.value !== leadershipNoteText(DB.dynamicNotes?.[key]);
+    const saving = leadershipSaving.has(key);
+    if (dirty) leadershipDrafts.set(key, field.value);
+    else leadershipDrafts.delete(key);
+    button.disabled = saving || !dirty;
+    if (!saving) status.textContent = dirty ? "Есть несохранённые изменения" : "";
+  });
+  button.addEventListener("click", async () => {
+    const selection = leadershipSelection;
+    if (!selection) return;
+    const key = leadershipCommentKey(selection);
+    if (leadershipSaving.has(key) || !leadershipDrafts.has(key)) return;
+    const notes = DB.dynamicNotes;
+    const value = leadershipDrafts.get(key);
+    leadershipSaving.add(key);
+    button.disabled = true;
+    status.textContent = "Сохраняется…";
+    const saved = await saveLeadershipComment(selection, value);
+    if (notes !== DB.dynamicNotes) return;
+    leadershipSaving.delete(key);
+    if (saved && leadershipDrafts.get(key) === value) leadershipDrafts.delete(key);
+    if (!saved && !leadershipDrafts.has(key)) leadershipDrafts.set(key, value);
+    if (!leadershipSelection || leadershipCommentKey(leadershipSelection) !== key) return;
+    renderLeadershipComment();
+    if (!saved) status.textContent = "Не удалось сохранить комментарий";
+    else if (!leadershipDrafts.has(key)) status.textContent = "Комментарий сохранён";
+  });
+}
+
+</script>
+<script>
 /* PIN-only migration; no report calculations or analytical database writes. */
 let PIN_TRANSFER_PREVIEW = null, PIN_TRANSFER_STATUS = "", pinTransferBusy = false;
 function pinTransferSettingsHtml() {
@@ -9083,12 +9628,12 @@ async function queueImportSelection(select, forceReimport = false) {
   renderPendingImports();
   try {
     const sources = await select();
-    const reports = sources.filter(source => /\.(xls|xlsx|zip)$/i.test(source.name));
+    const reports = sources.filter(source => isImportReport(source.name) || /\.zip$/i.test(source.name));
     if (!reports.length && sources.length === 1 && /\.json$/i.test(sources[0].name)) {
       importDBFile(sources[0]);
       return;
     }
-    if (!reports.length && sources.length) toast("Не найдено выгрузок .xls, .xlsx или .zip", true);
+    if (!reports.length && sources.length) toast("Выберите выгрузку Excel, HTML с отзывами или ZIP-архив", true);
     for (const source of reports) {
       const key = source.path ? source.path.toLocaleLowerCase("ru-RU") : source;
       pendingImportFiles.set(key, {
@@ -9150,7 +9695,7 @@ function desktopScanInput() {
   return queueImportSelection(async () => {
     const descriptors = await DESKTOP_API.scanInputFolder();
     const files = descriptors.filter(descriptor => !descriptor.imported);
-    if (!descriptors.length) toast("Во входной папке нет файлов .xls, .xlsx или .zip", true);
+    if (!descriptors.length) toast("Во входной папке нет выгрузок Excel, HTML с отзывами или ZIP-архивов", true);
     else if (!files.length) toast("Новых выгрузок нет — все файлы уже обработаны");
     return files;
   });
@@ -9355,6 +9900,7 @@ function compactChartMoney(value) {
 }
 
 function switchTab(tab) {
+  if (UI.tab === "leadership" && tab !== "leadership") cancelLeadershipRead();
   cancelReportPreparation();
   UI.tab = tab;
   document.querySelectorAll("nav.tabs button").forEach(b => {
@@ -9514,7 +10060,7 @@ function renderData() {
   if (!DB.fileLog.length) {
     logEl.innerHTML = '<p class="muted small">Журнал пуст.</p>';
   } else {
-    const typeNames = { vyrabotka: "Выработка", kb: "Давность посещений", naznach: "Назначения", pervichka: "Первичка", primaryPatients: "Пациенты по врачам", prostoy: "Загрузка расписания", zapis: "Запись в 1С" };
+    const typeNames = { vyrabotka: "Выработка", kb: "Давность посещений", naznach: "Назначения", pervichka: "Первичка", primaryPatients: "Пациенты по врачам", prostoy: "Загрузка расписания", zapis: "Запись в 1С", reputation: "Отзывы" };
     let html = '<table class="data"><tr><th>Файл</th><th>Тип</th><th>Врач</th><th>Период</th><th>Статус</th><th></th></tr>';
     DB.fileLog.slice(0, 60).forEach((l, i) => {
       const ok = l.status === "загружено";
@@ -9540,6 +10086,19 @@ function removeFileData(i) {
   else if (s.t === "primaryPatients") m.primaryPatients = {};
   else if (s.t === "prostoy") m.prostoy = {};
   else if (s.t === "zapis") { m.zapis = {}; setMonthReportImported(m, "zapis", false); }
+  else if (s.t === "reputation") {
+    const fields = [...reputationImportFields(), "reviewImportId"];
+    let restored = 0;
+    for (const [id, previous] of Object.entries(s.previous || {})) {
+      const current = Object.hasOwn(m.manual6, id) ? m.manual6[id] : null;
+      if (!current || !s.importId || current.reviewImportId !== s.importId) continue;
+      for (const key of fields) delete current[key];
+      Object.assign(current, previous);
+      if (Object.values(current).every(value => value == null)) delete m.manual6[id];
+      restored++;
+    }
+    if (!restored) { toast("Карточки уже обновлены после этого импорта", true); return; }
+  }
   if (!Object.values(m).some(o => o && Object.keys(o).length)) delete DB.months[s.mk]; // месяц опустел
   l.status = "удалено";
   delete l.slot;
@@ -13242,15 +13801,19 @@ function renderDoctorNow() {
   }
   if (!UI.docMonth || !DB.months[UI.docMonth]) UI.docMonth = months[months.length - 1];
   const mk = UI.docMonth;
-  const ids = doctorsInMonth(mk);
-  const core = coreDoctorsInMonth(mk);
-  const list = sortDoctorIdsAlphabetically(core.length ? core : ids);
-  setControlsDisabled(["docSelect", "btnExportMobilePublication"], !list.length);
+  const list = sortDoctorIdsAlphabetically(personalDoctorsInMonth(mk));
+  setControlsDisabled(["docSelect"], !list.length);
   if (!UI.docId || !list.includes(UI.docId)) UI.docId = list[0] || null;
+  const hasWorkReport = UI.docId && doctorHasDashboardData(UI.docId, mk);
+  setControlsDisabled(["btnExportMobilePublication"], !hasWorkReport);
 
   document.getElementById("docMonth").innerHTML = months.map(k => `<option value="${k}" ${k === mk ? "selected" : ""}>${monthLabel(k)}</option>`).join("");
-  document.getElementById("docSelect").innerHTML = list.map(id => `<option value="${id}" ${id === UI.docId ? "selected" : ""}>${esc(doctorName(id))}</option>`).join("");
+  document.getElementById("docSelect").innerHTML = list.map(id => `<option value="${esc(id)}" ${id === UI.docId ? "selected" : ""}>${esc(doctorName(id))}</option>`).join("");
   if (!UI.docId) { body.innerHTML = '<div class="card"><p class="muted">Нет специалистов с данными за этот месяц.</p></div>'; return; }
+  if (!hasWorkReport) {
+    body.innerHTML = doctorReputationHtml(UI.docId, mk);
+    return;
+  }
   const r = computeMetrics(UI.docId, mk);
   if (!r) { body.innerHTML = '<div class="card"><p class="muted">Нет данных по специалисту за этот месяц.</p></div>'; return; }
 
@@ -13714,37 +14277,7 @@ function renderDoctorNow() {
     </div>${primaryPatientsReportHtml(UI.docId, mk)}</div>`;
 
   /* ---- В6 Репутация ---- */
-  const man6 = r.extras.man6 || {};
-  const B6 = docProfile.scoring.benchmarks;
-  const ratingValue = r.rep ? r.rep.avgRating : null;
-  const npsValue = r.rep ? r.rep.nps : null;
-  const reviewsValue = r.rep ? r.rep.reviews : null;
-  const ratingDyn = doctorMetricDynamics(UI.docId, mk, rr => rr.rep ? rr.rep.avgRating : null);
-  const npsDyn = doctorMetricDynamics(UI.docId, mk, rr => rr.rep ? rr.rep.nps : null);
-  const reviewsDyn = doctorMetricDynamics(UI.docId, mk, rr => rr.rep ? rr.rep.reviews : null);
-  const inp = (id, val, step, max, min = 0) => `<input type="number" id="m6_${id}" value="${val != null ? val : ""}" min="${min}" ${max != null ? `max="${max}"` : ""} step="${step}" style="width:90px">`;
-  const platformRatings = REPUTATION_PLATFORMS.map(platform => ({ ...platform,
-    rating: r.rep?.platforms.find(item => item.key === platform.key)?.rating ?? null,
-    reviews: r.rep?.platforms.find(item => item.key === platform.key)?.reviews ?? null,
-  }));
-  html += `<div class="card vector-card" id="blkV6" data-vector-key="v6" style="border-top-color:${VECTOR_META.v6.color}">
-    <div class="vhead"><h3 class="mt0">Вектор 6. Репутация и NPS <span class="badge ${VECTOR_META.v6.cls}">${VECTOR_META.v6.tag}</span></h3>
-    <span>${vecBadge("v6", r, docProfile)} ${blockBtn("blkV6")} ${r.rep && r.rep.avgRating != null ? `<span class="vscore">${fmtNum(r.rep.avgRating, 2)} ★</span>` : ""}</span></div>
-    <div class="metric-highlights">
-      ${metricHighlight("Средний рейтинг площадок", ratingValue != null ? fmtNum(ratingValue, 2) + " ★" : "—", "среднее по заполненным площадкам", trackedMetricState(ratingValue, B6.rating), metricGoalText(B6.rating, v => fmtNum(v, 2) + " ★"), metricHistoryMarkup(ratingValue, ratingDyn, "absolute", " балла", 2, v => fmtNum(v, 2) + " ★"))}
-      ${metricHighlight("NPS", fmtPct(npsValue), "индекс готовности рекомендовать", trackedMetricState(npsValue, B6.nps), metricGoalText(B6.nps, fmtPct), metricHistoryMarkup(npsValue, npsDyn, "pp", "", 1, fmtPct))}
-      ${metricHighlight("Новые отзывы", reviewsValue != null ? fmtNum(reviewsValue) + " шт." : "—", "новые отзывы за выбранный месяц", trackedMetricState(reviewsValue, B6.reviews), metricGoalText(B6.reviews, v => fmtNum(v) + " шт."), metricHistoryMarkup(reviewsValue, reviewsDyn, "absolute", " шт.", 0, v => fmtNum(v) + " шт."))}
-      ${metricHighlight("Всего отзывов на 4 площадках", reputationReviewCountMarkup(r.rep), "накопленное количество на дату выбранного месяца", "", "", "")}
-    </div>
-    <h3 class="section-title" style="margin:4px 0 8px">РЕЙТИНГИ ПО ПЛОЩАДКАМ</h3>
-    <div class="rating-platform-grid">${platformRatings.map(({ name, rating, reviews }) => `<div class="rating-platform-card"><div class="rating-platform-heading"><span>${esc(name)}</span><strong>${rating != null ? `${fmtNum(rating, 1)} ★` : "—"}</strong></div><div class="rating-platform-count"><span>Количество отзывов</span><strong>${reviews != null ? fmtNum(reviews) + " шт." : "—"}</strong></div></div>`).join("")}</div>
-    <h3 class="section-title no-print" style="margin:12px 0 8px">РЕДАКТИРОВАНИЕ ДАННЫХ РЕПУТАЦИИ</h3>
-    <div class="flex no-print" style="margin-top:8px">
-      ${REPUTATION_PLATFORMS.map(({ key, name }) => `<div class="reputation-platform-editor"><b>${esc(name)}</b><label class="fld"><span>Рейтинг (0–5)</span>${inp(key, man6[key], "0.1", 5)}</label><label class="fld"><span>Всего отзывов</span>${inp(key + "Reviews", man6[key + "Reviews"], "1")}</label></div>`).join("")}
-      <label class="fld"><span>NPS (−100…100)</span>${inp("nps", man6.nps, "1", 100, -100)}</label>
-      <label class="fld"><span>Новых отзывов</span>${inp("reviews", man6.reviews, "1")}</label>
-      <button class="btn primary" onclick="saveManual6()">Сохранить</button>
-    </div></div>`;
+  html += doctorReputationHtml(UI.docId, mk, r, docProfile);
 
   html += doctorSemanticSectionClose();
 
@@ -14015,6 +14548,42 @@ function renderDoctorNow() {
   }
 }
 
+function doctorReputationHtml(docId, mk, r = null, docProfile = profileForDoctor(docId)) {
+  const man6 = r?.extras?.man6 || DB.months[mk]?.manual6?.[docId] || {};
+  const rep = r?.rep || reputationSummary(man6);
+  const B6 = docProfile.scoring.benchmarks;
+  const { avgRating: ratingValue, nps: npsValue, reviews: reviewsValue, reviewsMinimum, platforms } = rep;
+  const reviewsLabel = reviewsValue != null ? fmtNum(reviewsValue) + " шт."
+    : reviewsMinimum > 0 ? "≥ " + fmtNum(reviewsMinimum) + " шт." : "—";
+  const reviewsDetail = reviewsMinimum > 0 ? "Подтверждённый минимум за месяц"
+    : reviewsMinimum != null ? "Часть площадок не подтвердила данные" : "новые отзывы за выбранный месяц по всем площадкам";
+  const history = (field, value, mode, unit, digits, format) => r
+    ? metricHistoryMarkup(value, doctorMetricDynamics(docId, mk, result => result.rep?.[field] ?? null), mode, unit, digits, format)
+    : "";
+  const ratingText = value => fmtNum(value, 2) + " ★";
+  const reviewsText = value => fmtNum(value) + " шт.";
+  const inp = (id, val, step, max, min = 0) => `<input type="number" id="m6_${id}" value="${esc(val ?? "")}" min="${min}" ${max != null ? `max="${max}"` : ""} step="${step}" style="width:90px">`;
+
+  return `<div class="card vector-card" id="blkV6" data-vector-key="v6" style="border-top-color:${VECTOR_META.v6.color}">
+    <div class="vhead"><h3 class="mt0">Вектор 6. Репутация и NPS <span class="badge ${VECTOR_META.v6.cls}">${VECTOR_META.v6.tag}</span></h3>
+    <span>${r ? `${vecBadge("v6", r, docProfile)} ${blockBtn("blkV6")}` : ""} ${ratingValue != null ? `<span class="vscore">${ratingText(ratingValue)}</span>` : ""}</span></div>
+    <div class="metric-highlights">
+      ${metricHighlight("Средний рейтинг площадок", ratingValue != null ? ratingText(ratingValue) : "—", "среднее по заполненным площадкам", trackedMetricState(ratingValue, B6.rating), metricGoalText(B6.rating, ratingText), history("avgRating", ratingValue, "absolute", " балла", 2, ratingText))}
+      ${metricHighlight("NPS", fmtPct(npsValue), "индекс готовности рекомендовать", trackedMetricState(npsValue, B6.nps), metricGoalText(B6.nps, fmtPct), history("nps", npsValue, "pp", "", 1, fmtPct))}
+      ${metricHighlight("Новые отзывы", reviewsLabel, reviewsDetail, trackedMetricState(reviewsValue, B6.reviews), metricGoalText(B6.reviews, reviewsText), history("reviews", reviewsValue, "absolute", " шт.", 0, reviewsText))}
+      ${metricHighlight("Всего отзывов на 4 площадках", reputationReviewCountMarkup(rep), "накопленное количество на дату выбранного месяца", "", "", "")}
+    </div>
+    <h3 class="section-title" style="margin:4px 0 8px">РЕЙТИНГИ ПО ПЛОЩАДКАМ</h3>
+    <div class="rating-platform-grid">${platforms.map(({ name, rating, reviews }) => `<div class="rating-platform-card"><div class="rating-platform-heading"><span>${esc(name)}</span><strong>${rating != null ? `${fmtNum(rating, 1)} ★` : "—"}</strong></div><div class="rating-platform-count"><span>Количество отзывов</span><strong>${reviews != null ? reviewsText(reviews) : "—"}</strong></div></div>`).join("")}</div>
+    <h3 class="section-title no-print" style="margin:12px 0 8px">РЕДАКТИРОВАНИЕ ДАННЫХ РЕПУТАЦИИ</h3>
+    <div class="flex no-print" style="margin-top:8px">
+      ${REPUTATION_PLATFORMS.map(({ key, name }) => `<div class="reputation-platform-editor"><b>${esc(name)}</b><label class="fld"><span>Рейтинг (0–5)</span>${inp(key, man6[key], "0.1", 5)}</label><label class="fld"><span>Всего отзывов</span>${inp(key + "Reviews", man6[key + "Reviews"], "1")}</label></div>`).join("")}
+      <label class="fld"><span>NPS (−100…100)</span>${inp("nps", man6.nps, "1", 100, -100)}</label>
+      <label class="fld"><span>Новых отзывов</span>${inp("reviews", man6.reviews, "1")}</label>
+      <button class="btn primary" onclick="saveManual6()">Сохранить</button>
+    </div></div>`;
+}
+
 function saveManual6() {
   const mk = UI.docMonth, id = UI.docId;
   if (!mk || !id) return;
@@ -14032,7 +14601,12 @@ function saveManual6() {
     toast("Проверьте диапазоны: рейтинги 0–5, NPS −100…100, отзывы — целое число ≥ 0", true);
     return;
   }
+  const existing = DB.months[mk]?.manual6?.[id];
+  if (rec.reviews == null && existing?.reviews == null && existing?.reviewsMinimum != null) rec.reviewsMinimum = existing.reviewsMinimum;
   const empty = Object.values(rec).every(v => v == null);
+  if (existing?.reviewImportId && reputationImportFields().every(key => (rec[key] ?? null) === (existing[key] ?? null))) {
+    rec.reviewImportId = existing.reviewImportId;
+  }
   ensureMonth(mk);
   if (empty) delete DB.months[mk].manual6[id];
   else DB.months[mk].manual6[id] = rec;
@@ -14492,6 +15066,35 @@ async function buildCloudPublicationPayload(onProgress = () => {}, isCanceled = 
   return { doctors, pages };
 }
 
+async function buildLeadershipPublication(periods, subjects, onProgress, isCanceled, operationId) {
+  const doctorScope = new Set(subjects.map(doctor => doctor.doctorId));
+  const inScope = build => {
+    const previousScope = viewerReportDoctorScope;
+    viewerReportDoctorScope = doctorScope;
+    try { return build(); }
+    finally { viewerReportDoctorScope = previousScope; }
+  };
+  const notesByDoctor = inScope(leadershipNotesByDoctor);
+  const entries = [];
+  for (const periodKey of periods) {
+    if (isCanceled()) throw new DOMException("Операция отменена", "AbortError");
+    const selections = inScope(() => leadershipConclusionSelections(periodKey));
+    const doctorIds = selections.filter(selection => selection.scopeType === "doctor").map(selection => selection.scopeId);
+    if (!doctorIds.length) continue;
+    onProgress(`Готовим выводы руководству · ${monthLabel(periodKey)}`);
+    const { prepared } = await DESKTOP_API.readPreparedReport({ operationId, selection: {
+      month: periodKey, previousMonth: prevMonthKey(periodKey), doctorIds, groups: [], activityKeys: [],
+    } });
+    for (const [index, selection] of selections.entries()) {
+      if (isCanceled()) throw new DOMException("Операция отменена", "AbortError");
+      const conclusion = inScope(() => buildLeadershipConclusion(selection, { prepared: prepared || undefined, notesByDoctor }));
+      if (conclusion) entries.push(conclusion);
+      if (index % 16 === 0) await new Promise(resolve => setTimeout(resolve, 0));
+    }
+  }
+  return entries;
+}
+
 let viewerExportRunning = false;
 let viewerExportCancelRequested = false;
 let viewerExportOperationId = null;
@@ -14640,6 +15243,7 @@ async function openViewerExportDialog() {
   error.textContent = "";
   error.classList.add("hidden");
   document.getElementById("viewerExportAdminPin").value = "";
+  document.getElementById("viewerExportLeadership").checked = false;
   document.getElementById("viewerExportStart").disabled = !VIEWER_ACCESS.adminPinConfigured || !doctors.length;
   document.getElementById("viewerExportZip").disabled = !VIEWER_ACCESS.adminPinConfigured || !doctors.length;
   document.getElementById("viewerExportFullHtml").disabled = !VIEWER_ACCESS.adminPinConfigured;
@@ -14659,6 +15263,7 @@ async function exportViewerPackage(format = "html", { allReportDoctors = false }
     : [...document.querySelectorAll("#viewerExportDoctors input[data-viewer-export-doctor]:checked")].map(input => input.value);
   const includeManagedDepartmentDoctors = document.querySelector('input[name="viewerExportHeadScope"]:checked')?.value === "department";
   const adminPin = format === "html" ? document.getElementById("viewerExportAdminPin").value.trim() : "";
+  const includeLeadership = format === "html" && document.getElementById("viewerExportLeadership").checked;
   if (!periodKeys.length || !pageTypes.size || !doctorIds.length) {
     errorBox.textContent = "Выберите хотя бы один период, тип отчёта и врача.";
     errorBox.classList.remove("hidden");
@@ -14786,6 +15391,9 @@ async function exportViewerPackage(format = "html", { allReportDoctors = false }
       }
     }
     const reportModel = await createImmutableReportModel(publicationPeriodKeys, pages);
+    const leadershipEntries = includeLeadership ? await buildLeadershipPublication(publicationPeriodKeys, subjects,
+      message => { document.getElementById("viewerExportStatus").textContent = message; },
+      () => viewerExportCancelRequested, viewerExportOperationId) : undefined;
     if (viewerExportCancelRequested) throw new DOMException("Операция отменена", "AbortError");
     const avoided = Math.max(0, reportModel.bindings.length - reportModel.pages.length);
     document.getElementById("viewerExportStatus").textContent = `Модель зафиксирована · ревизия ${reportModel.revision.slice(0, 12)}… · общих страниц ${reportModel.pages.length}${avoided ? ` · исключено копий ${avoided}` : ""}`;
@@ -14794,6 +15402,7 @@ async function exportViewerPackage(format = "html", { allReportDoctors = false }
       allReportDoctors,
       operationId: viewerExportOperationId,
       ...(format === "html" ? { adminPin } : {}),
+      ...(leadershipEntries?.length ? { leadershipEntries } : {}),
     });
     if (result.canceled) {
       updateViewerExportStatus();
@@ -15302,6 +15911,7 @@ function cloudPublicationSettingsHtml() {
     <p class="small muted">${VIEWER_ACCESS.adminPinConfigured ? "Администраторский PIN Viewer настроен." : "Перед выгрузкой задайте администраторский PIN Viewer (6–12 цифр) в блоке выше."}</p>
     <div class="toolbar"><button class="btn mini" type="button" onclick="exportViewerPinsTable()" ${pins.size ? "" : "disabled"}>📊 Выгрузить все PIN в Excel</button></div>
     <div class="scroll-y"><table class="data"><tr><th>Врач</th><th>PIN врача</th><th>Заведующий специализацией</th></tr>${rows}</table></div>
+    <p><label><input id="cloudExportLeadership" type="checkbox"> Включить вкладку «Выводы» для Щербатовой, Пан, Шеина и администратора</label></p>
     <div class="toolbar"><button class="btn" type="button" onclick="saveCloudPublicationSettings()" ${DESKTOP_API ? "" : "disabled"}>Сохранить онлайн-доступ</button>
       <button id="btnExportCloudJson" class="btn primary" type="button" onclick="exportCloudPublications('json')" ${!DESKTOP_API || cloudExportRunning ? "disabled" : ""}>Выгрузить обезличенный JSON</button></div>
     <p id="cloudExportStatus" role="status" class="notice blue" ${cloudExportStatus ? "" : "hidden"}>${esc(cloudExportStatus)}</p>
@@ -15341,6 +15951,7 @@ function cancelCloudPublication() {
 
 async function exportCloudPublications(action) {
   if (cloudExportRunning) return;
+  const includeLeadership = document.getElementById("cloudExportLeadership").checked;
   let progressDialog, selectedFile, unsubscribe = () => {};
   try {
     await saveCloudPublicationSettings({ silent: true });
@@ -15361,6 +15972,11 @@ async function exportCloudPublications(action) {
     document.body.appendChild(progressDialog); progressDialog.showModal();
     const progress = message => { progressDialog.querySelector('[role="status"]').textContent = message; };
     const payload = await buildCloudPublicationPayload(progress, () => cloudExportCanceled);
+    if (includeLeadership) {
+      const periods = [...new Set(payload.pages.map(page => page.periodKey))];
+      payload.leadershipEntries = await buildLeadershipPublication(periods, payload.doctors, progress,
+        () => cloudExportCanceled, cloudExportOperationId);
+    }
     if (cloudExportCanceled) throw new DOMException("Операция отменена", "AbortError");
     unsubscribe = DESKTOP_API.onBackgroundProgress(event => {
       if (event.operationId !== cloudExportOperationId) return;
@@ -16496,6 +17112,7 @@ function renderAll() {
   if (UI.tab === "department") return renderDepartment();
   if (UI.tab === "dept") return renderDept();
   if (UI.tab === "doctor") return renderDoctor();
+  if (UI.tab === "leadership") return renderLeadership();
   if (UI.tab === "settings") renderSettings();
 }
 
@@ -16506,6 +17123,7 @@ async function initApp() {
     await loadDesktopDatabase();
     await refreshViewerPublicationAccess();
     await syncConfiguredViewerDepartmentHeads();
+    bindLeadershipControls();
     renderDesktopWorkspace();
   } else {
     loadLocal();

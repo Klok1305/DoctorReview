@@ -1408,6 +1408,119 @@ test("platform review totals preserve zero, missing values and existing vector 6
   assert.equal(result.oldScore, result.newScore);
 });
 
+test("monthly HTML reputation imports match roster entries, preserve NPS and distinguish complete counts", async () => {
+  const context = createContext();
+  const row = values => ({ cells: values.map(textContent => ({ textContent })) });
+  const groups = ["ФИО", "Филиалы", "НаПоправку", "СберЗдоровье", "Докту", "ПроДокторов"];
+  const monthlyLabels = groups.slice(2).flatMap(() => ["Рейтинг", "Всего", "Сентябрь"]);
+  const confirmed = ["4,8", "8", "3", "4", "23", "1", "0", "0", "0", "5", "19", "2"];
+  const incomplete = ["н/д", "н/д", "н/д", "4,5", "11", "≥ 2", "0", "0", "0", "4,9", "15", "1"];
+  const zero = groups.slice(2).flatMap(() => ["0", "0", "0"]);
+  const table = {
+    tHead: { rows: [{ cells: groups.map((textContent, i) => ({ textContent, colSpan: i < 2 ? 1 : 3 })) }, row(monthlyLabels)] },
+    tBodies: [{ rows: [
+      row(["Отчетова Первая Примеровна", "Главный", ...confirmed]),
+      row(["Второй Врач Примерович", "Главный", ...incomplete]),
+      row(["Нулевой Врач Примерович", "Главный", ...zero]),
+      row(["Совпавший Врач Примерович", "Главный", ...confirmed]),
+      row(["Посторонний Врач Примерович", "Главный", ...confirmed]),
+    ] }],
+  };
+  const fixture = "<title>Отзывы о врачах за сентябрь 2030</title><table>synthetic DOM fixture</table>";
+  context.document.createElement = tag => {
+    assert.equal(tag, "template");
+    return {
+      set innerHTML(html) { assert.equal(html, fixture); },
+      content: { querySelectorAll: selector => selector === "table" ? [table] : [{ textContent: "Отзывы о врачах за сентябрь 2030 года" }] },
+    };
+  };
+  let confirms = 0;
+  context.confirm = () => ++confirms > 1;
+  context.reviewFile = new File([fixture], "reputation.htm");
+  vm.runInContext(`
+    DB.doctors = {
+      exact: { name: 'Отчётова Первая Примеровна', aliases: [] },
+      partial: { name: 'Примерович Врач Второй', aliases: ['Второй Врач Примерович'] },
+      zero: { name: 'Нулевой Врач Примерович', aliases: [] },
+      a: { name: 'Совпавший Врач Примерович', aliases: [] },
+      b: { name: 'Ещё Один Примерович', aliases: ['Совпавший Врач Примерович'] },
+    };
+    const records = ensureMonth('2030-09').manual6;
+    records.exact = { prodoctorov: 4.1, nps: 71 };
+    records.partial = { nps: 60 };
+  `, context);
+  const result = await vm.runInContext(`(async () => {
+    const declined = await processFile(reviewFile);
+    const before = DB.months['2030-09'].manual6.exact.prodoctorov;
+    const imported = await processFile(reviewFile);
+    const duplicate = await processFile(reviewFile);
+    const { exact, partial, zero, a, b } = DB.months['2030-09'].manual6;
+    return { before, declined, imported, duplicate, exact, partial, zero, a, b, doctors: Object.keys(DB.doctors).length,
+      months: Object.keys(DB.months), summary: reputationSummary(partial) };
+  })()`, context);
+  assert.equal(result.declined.skipReason, "kept-existing");
+  assert.equal(result.before, 4.1);
+  assert.equal(result.imported.status, "загружено");
+  assert.equal(result.imported.slot.t, "reputation");
+  assert.match(result.imported.note, /Обновлены карточки: 3; не сопоставлено по ФИО: 2/);
+  assert.equal(result.duplicate.status, "пропущено");
+  assert.equal(result.doctors, 5);
+  assert.equal(result.a, undefined);
+  assert.equal(result.b, undefined);
+  assert.deepEqual(Array.from(result.months), ["2030-09"]);
+  assert.equal(result.exact.nps, 71);
+  assert.equal(result.exact.prodoctorovReviews, 19);
+  assert.equal(result.exact.napopravku, 4.8);
+  assert.equal(result.exact.doctuReviews, 0);
+  assert.equal(result.exact.sberhealthReviews, 23);
+  assert.equal(result.exact.reviews, 6);
+  assert.equal(result.exact.reviewsMinimum, null);
+  assert.equal(result.partial.nps, 60);
+  assert.equal(result.partial.napopravkuReviews, null);
+  assert.equal(result.partial.reviews, null);
+  assert.equal(result.summary.reviewsMinimum, 3);
+  assert.equal(result.zero.reviews, 0);
+  assert.equal(confirms, 2);
+
+  const controls = {
+    docMonth: {}, docSelect: {}, btnExportMobilePublication: {},
+    doctorBody: { querySelector: () => ({ addEventListener() {} }) },
+  };
+  context.document.getElementById = id => controls[id] || null;
+  context.document.addEventListener = context.window.addEventListener = () => {};
+  for (const file of ["report-performance.js", "app-ui.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(build, file), "utf8"), context, { filename: file });
+  }
+  const cards = vm.runInContext(`(() => {
+    UI.docMonth = '2030-09'; UI.docId = 'partial';
+    computeMetricsRaw = () => { throw Error('Opening reputation must not calculate the report'); };
+    const body = document.getElementById('doctorBody');
+    renderDoctor();
+    const withoutWorkReport = body.innerHTML;
+    const departmentCount = doctorsInMonth(UI.docMonth).length;
+    DB.months[UI.docMonth].vyrabotka.partial = { items: [] };
+    showUnpreparedReport(body, reportCalculationJob('doctor'), renderDoctorNow, 'test', 'Отчёт ещё не подготовлен');
+    return { withoutWorkReport, unprepared: body.innerHTML, departmentCount };
+  })()`, context);
+  assert.equal(cards.departmentCount, 0);
+  assert.match(controls.docSelect.innerHTML, /value="partial" selected/);
+  assert.match(cards.withoutWorkReport, /Новые отзывы[\s\S]*?≥ 3 шт\./);
+  assert.match(cards.withoutWorkReport, /id="m6_sberhealthReviews" value="11"/);
+  assert.match(cards.withoutWorkReport, /id="m6_nps" value="60"/);
+  assert.match(cards.unprepared, /data-calculate-report[\s\S]*?id="blkV6"/);
+
+  const afterUndo = vm.runInContext(`(() => {
+    globalThis.toast = () => {};
+    globalThis.saveLocal = () => {};
+    globalThis.renderAll = () => {};
+    const records = DB.months['2030-09'].manual6;
+    records.exact.nps = 85;
+    removeFileData(DB.fileLog.findIndex(item => item.slot?.t === 'reputation'));
+    return JSON.stringify(records);
+  })()`, context);
+  assert.deepEqual(JSON.parse(afterUndo), { exact: { nps: 85, prodoctorov: 4.1 }, partial: { nps: 60 } });
+});
+
 test("reputation report retains review counts without honor boards or medals", () => {
   const context = createContext();
   const ui = fs.readFileSync(path.join(build, "app-ui.js"), "utf8");

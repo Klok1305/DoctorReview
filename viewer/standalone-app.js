@@ -15,6 +15,8 @@ const state = {
   failures: new Map(),
   lockedUntil: new Map(),
   reportLoader: null,
+  leadership: null,
+  leadershipMode: false,
   loadNumber: 0,
 };
 
@@ -83,7 +85,9 @@ function availablePeriods() {
 }
 
 function refreshAvailablePeriods(preferredPeriodKey = state.periodKey) {
-  state.periods = availablePeriods();
+  state.periods = state.leadershipMode
+    ? state.leadership.periods.map(periodKey => ({ periodKey }))
+    : availablePeriods();
   state.periodKey = state.periods.some(item => item.periodKey === preferredPeriodKey)
     ? preferredPeriodKey : (state.periods[0] ? state.periods[0].periodKey : null);
   document.getElementById("viewerPeriod").innerHTML = state.periods.map(item =>
@@ -265,6 +269,22 @@ function sharedReportSession(payload) {
   return { reports, reportLoader: load };
 }
 
+function leadershipSession(payload) {
+  if (!payload.leadershipKeys || !Array.isArray(BUNDLE.leadershipPages)) return null;
+  const records = new Map(BUNDLE.leadershipPages.filter(page => page.pageType === "leadership"
+    && Object.hasOwn(payload.leadershipKeys, page.periodKey)).map(page => [page.periodKey, page]));
+  if (!records.size) return null;
+  return {
+    periods: [...records.keys()].sort().reverse(),
+    periodKey: null,
+    entries: [],
+    async read(periodKey) {
+      const { conclusions } = await decryptSharedStandalonePage(records.get(periodKey), payload.leadershipKeys[periodKey], payload.reportRevision);
+      return conclusions;
+    },
+  };
+}
+
 async function decryptStandaloneAccess(access, pin, { role = "doctor", doctorId = access && access.doctorId } = {}) {
   if (!window.crypto || !window.crypto.subtle) {
     throw new Error("Браузер не поддерживает локальное расшифрование. Откройте файл в актуальной версии Chrome, Edge, Firefox или Safari.");
@@ -333,6 +353,8 @@ function openReportSession(actor, payload, role = "doctor") {
   state.doctor = actor;
   state.reports = payload.reports;
   state.reportLoader = payload.reportLoader || null;
+  state.leadership = leadershipSession(payload);
+  state.leadershipMode = false;
   state.subjects = sortDoctorsAlphabetically(payload.subjects).map(subject => ({
     ...subject,
     periods: periodsFromReports(state.reports, subject.doctorId),
@@ -350,6 +372,7 @@ function openReportSession(actor, payload, role = "doctor") {
     : [state.subjects.length > 1 ? "Заведующий отделением" : "", actor.department, actor.specialization].filter(Boolean).join(" · ");
   const subjectControl = document.getElementById("viewerSubjectControl");
   subjectControl.classList.toggle("hidden", role !== "admin" && state.subjects.length <= 1);
+  document.getElementById("viewerReportModes").classList.toggle("hidden", !state.leadership);
   document.getElementById("viewerSubjectLabel").textContent = role === "admin" ? "Врач:" : "Врач отделения:";
   document.getElementById("viewerSubject").innerHTML = state.subjects.map(subject =>
     `<option value="${esc(subject.doctorId)}">${esc(subject.displayName)}${subject.department ? ` · ${esc(subject.department)}` : ""}${subject.specialization ? ` · ${esc(subject.specialization)}` : ""}</option>`
@@ -526,6 +549,7 @@ function initializePatientRegisters(root) {
 }
 
 async function loadReport() {
+  if (state.leadershipMode) return loadLeadership();
   const number = ++state.loadNumber;
   const period = state.periods.find(item => item.periodKey === state.periodKey);
   if (!period) return;
@@ -569,6 +593,56 @@ async function loadReport() {
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
 
+function selectLeadershipConclusion() {
+  const scope = document.getElementById("viewerLeadershipScope");
+  const conclusion = state.leadership.entries.find(entry => leadershipView.scopeKey(entry) === scope.value);
+  const card = document.createElement("section");
+  card.className = "card viewer-leadership-conclusion";
+  leadershipView.render(card, conclusion);
+  document.getElementById("viewerReportBody").replaceChildren(card);
+}
+
+async function loadLeadership() {
+  const number = ++state.loadNumber;
+  const session = state.leadership, periodKey = state.periodKey;
+  const period = document.getElementById("viewerPeriod");
+  const scope = document.getElementById("viewerLeadershipScope");
+  const body = document.getElementById("viewerReportBody");
+  period.value = periodKey;
+  updatePeriodButtons();
+  if (session.periodKey !== periodKey) {
+    scope.disabled = true;
+    body.textContent = "Открываются выводы…";
+    try {
+      const entries = await session.read(periodKey);
+      if (number !== state.loadNumber) return;
+      session.entries = entries;
+      session.periodKey = periodKey;
+    } catch (error) {
+      if (number === state.loadNumber) body.textContent = error.message || "Не удалось открыть выводы.";
+      return;
+    }
+  }
+  leadershipView.setScopes(scope, session.entries, scope.value);
+  selectLeadershipConclusion();
+}
+
+function setReportMode(leadership) {
+  if (leadership && !state.leadership) return;
+  state.leadershipMode = leadership;
+  if (!leadership && state.leadership) {
+    state.leadership.periodKey = null;
+    state.leadership.entries = [];
+  }
+  document.getElementById("viewerReportsButton").setAttribute("aria-pressed", String(!leadership));
+  document.getElementById("viewerLeadershipButton").setAttribute("aria-pressed", String(leadership));
+  document.getElementById("viewerTabs").classList.toggle("hidden", leadership);
+  document.getElementById("viewerLeadershipControl").classList.toggle("hidden", !leadership);
+  document.getElementById("viewerSubjectControl").classList.toggle("hidden", leadership || (state.role !== "admin" && state.subjects.length <= 1));
+  refreshAvailablePeriods();
+  loadReport();
+}
+
 function changeSubject(doctorId) {
   const subject = state.subjects.find(item => String(item.doctorId) === String(doctorId));
   if (!subject) return;
@@ -590,6 +664,8 @@ function changePeriod(direction) {
 function logoutDoctor() {
   state.loadNumber++;
   state.reportLoader = null;
+  state.leadership = null;
+  state.leadershipMode = false;
   state.role = "doctor";
   state.doctor = null;
   state.subjects = [];
@@ -598,6 +674,11 @@ function logoutDoctor() {
   state.periods = [];
   state.reportKey = "";
   document.getElementById("viewerReportBody").innerHTML = "";
+  document.getElementById("viewerLeadershipScope").replaceChildren();
+  document.getElementById("viewerLeadershipControl").classList.add("hidden");
+  document.getElementById("viewerTabs").classList.remove("hidden");
+  document.getElementById("viewerReportsButton").setAttribute("aria-pressed", "true");
+  document.getElementById("viewerLeadershipButton").setAttribute("aria-pressed", "false");
   document.getElementById("viewerReport").classList.add("hidden");
   document.getElementById("viewerLogin").classList.remove("hidden");
   document.getElementById("viewerAdminPin").value = "";
@@ -628,6 +709,9 @@ function initialize() {
   document.getElementById("btnAdminLogin").addEventListener("click", loginAdmin);
   document.getElementById("viewerAdminPin").addEventListener("keydown", event => { if (event.key === "Enter") loginAdmin(); });
   document.getElementById("btnDoctorLogout").addEventListener("click", logoutDoctor);
+  document.getElementById("viewerReportsButton").addEventListener("click", () => setReportMode(false));
+  document.getElementById("viewerLeadershipButton").addEventListener("click", () => setReportMode(true));
+  document.getElementById("viewerLeadershipScope").addEventListener("change", selectLeadershipConclusion);
   document.getElementById("viewerPeriod").addEventListener("change", event => { state.periodKey = event.target.value; loadReport(); });
   document.getElementById("viewerSubject").addEventListener("change", event => changeSubject(event.target.value));
   document.getElementById("btnPreviousPeriod").addEventListener("click", () => changePeriod(1));

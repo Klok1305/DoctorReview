@@ -6,6 +6,7 @@ const path = require("node:path");
 const zlib = require("node:zlib");
 const JSZip = require("../../build/jszip.min.js");
 const { sanitizeReportHtml } = require("../../build/viewer-html-sanitizer.js");
+const { findLeadershipRecipients, validateLeadershipEntries, leadershipScopes } = require("./leadership-publication-service.cjs");
 
 const FORMAT = "pulse-clinic-viewer-package";
 const FORMAT_VERSION = 4;
@@ -480,9 +481,12 @@ function estimateViewerPublication(input, format = "zip") {
   }), "utf8");
   const assetsBytes = format === "html" ? [
     "viewer/standalone.html", "viewer/standalone-app.js", "viewer/viewer.css", "build/app.css", "resources/app-icon.png",
+    "mobile-pilot/leadership-view.js",
   ].reduce((sum, relativePath) => sum + fs.statSync(path.resolve(__dirname, "../..", relativePath)).size, 0) : 0;
+  const leadershipBytes = format === "html" && input.leadership
+    ? Math.ceil(Buffer.byteLength(JSON.stringify(input.leadership.entries), "utf8") * 4 / 3) : 0;
   const rawEstimate = sharedCompressedBytes + recipientGrantBytes + metadataBytes
-    + (format === "html" ? adminGrantBytes + assetsBytes : 0);
+    + (format === "html" ? adminGrantBytes + assetsBytes + leadershipBytes : 0);
   const estimatedBytes = Math.ceil(rawEstimate * (format === "html" ? 1.12 : 1.08));
   const limitBytes = format === "html" ? MAX_STANDALONE_BYTES : MAX_PACKAGE_BYTES;
   return deepFreeze({
@@ -661,6 +665,29 @@ function jsonForInlineScript(value) {
   return JSON.stringify(value).replace(/</g, "\\u003c").replace(/\u2028/g, "\\u2028").replace(/\u2029/g, "\\u2029");
 }
 
+function encryptLeadershipPages(leadership, periods, doctors, subjects, context) {
+  if (!leadership) return { pages: [], keys: {}, recipients: new Set() };
+  const entries = validateLeadershipEntries(leadership.entries, {
+    periods: new Set(periods), scopes: leadershipScopes(subjects),
+  });
+  const allowed = new Set(findLeadershipRecipients(doctors));
+  if (!Array.isArray(leadership.doctorIds) || leadership.doctorIds.some(id => !allowed.has(id))) {
+    throw new Error("Некорректный доступ к выводам руководству");
+  }
+  const byPeriod = new Map(), keys = {};
+  for (const entry of entries) {
+    if (!byPeriod.has(entry.periodKey)) byPeriod.set(entry.periodKey, []);
+    byPeriod.get(entry.periodKey).push(entry);
+  }
+  const pages = [...byPeriod].map(([periodKey, conclusions]) => {
+    const key = crypto.randomBytes(32);
+    keys[periodKey] = key.toString("base64");
+    const pageId = sha256(Buffer.from(`${context.packageId}:leadership:${periodKey}`, "utf8"));
+    return encryptSharedPage({ pageId, periodKey, pageType: "leadership", conclusions }, key, context);
+  });
+  return { pages, keys, recipients: new Set(leadership.doctorIds) };
+}
+
 async function createStandaloneViewerHtml(input, onProgress = () => {}) {
   const { appVersion, credentials } = input;
   const estimate = ensureEstimatedSize(input, "html");
@@ -670,6 +697,8 @@ async function createStandaloneViewerHtml(input, onProgress = () => {}) {
   }
   const packageId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
+  const leadership = encryptLeadershipPages(input.leadership, normalizedPeriods, [...doctorMap.values()], [...subjectMap.values()],
+    { packageId, reportRevision: reportModel.revision });
   const encryptedDoctors = [];
   const pageKeys = new Map();
   onProgress({ stage: "pages", completed: 0, total: reportModel.pages.length });
@@ -697,6 +726,7 @@ async function createStandaloneViewerHtml(input, onProgress = () => {}) {
       subjects: doctor.visibleDoctorIds.map(doctorId => subjectMap.get(doctorId)),
       bindings,
       pageKeys: Object.fromEntries(permittedPageIds.map(pageId => [pageId, pageKeys.get(pageId)])),
+      ...(leadership.pages.length && leadership.recipients.has(doctor.doctorId) ? { leadershipKeys: leadership.keys } : {}),
     }, doctor.access.pinCode);
     encryptedDoctors.push({
       doctorId: doctor.doctorId,
@@ -728,6 +758,7 @@ async function createStandaloneViewerHtml(input, onProgress = () => {}) {
       subjects: [...subjectMap.values()],
       bindings: reportModel.bindings,
       pageKeys: Object.fromEntries(adminPageIds.map(pageId => [pageId, pageKeys.get(pageId)])),
+      ...(leadership.pages.length ? { leadershipKeys: leadership.keys } : {}),
     }, credentials.admin.pinCode, "admin"),
   };
   onProgress({ stage: "grants", completed: doctorMap.size + 1, total: doctorMap.size + 1 });
@@ -758,13 +789,15 @@ async function createStandaloneViewerHtml(input, onProgress = () => {}) {
     },
     sizeEstimate: estimate,
   };
-  const bundle = { ...manifest, sharedPages, doctors: encryptedDoctors, adminAccess: encryptedAdminAccess };
+  const bundle = { ...manifest, sharedPages, doctors: encryptedDoctors, adminAccess: encryptedAdminAccess,
+    ...(leadership.pages.length ? { leadershipPages: leadership.pages } : {}) };
   const template = standaloneAsset("viewer/standalone.html");
   const html = template
     .replaceAll("/*__FAVICON__*/", standaloneAssetBase64("resources/app-icon.png"))
     .replace("/*__APP_CSS__*/", standaloneAsset("build/app.css"))
     .replace("/*__VIEWER_CSS__*/", standaloneAsset("viewer/viewer.css"))
     .replace("/*__STANDALONE_DATA__*/", jsonForInlineScript(bundle))
+    .replace("/*__LEADERSHIP_VIEW__*/", standaloneAsset("mobile-pilot/leadership-view.js"))
     .replace("/*__STANDALONE_APP__*/", standaloneAsset("viewer/standalone-app.js"));
   onProgress({ stage: "html", completed: 1, total: 1 });
   if (/\/\*__[A-Z0-9_]+__\*\//.test(html)) throw new Error("Не удалось собрать автономный HTML Viewer");

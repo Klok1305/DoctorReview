@@ -1,6 +1,6 @@
 {
   "name": "doctor-performance-app",
-  "version": "3.3.5",
+  "version": "3.3.6",
   "description": "Административное приложение «КлинВект Щербатова» для аналитики врачей и отделений",
   "main": "desktop/main.cjs",
   "author": "Nikita",
@@ -66,6 +66,7 @@
       "viewer/standalone.html",
       "viewer/standalone-app.js",
       "viewer/viewer.css",
+      "mobile-pilot/leadership-view.js",
       "resources/**",
       "package.json"
     ],
