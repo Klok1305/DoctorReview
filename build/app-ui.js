@@ -608,6 +608,7 @@ function renderData() {
 
   const el = document.getElementById("dataSummary");
   const months = monthKeysSorted();
+  updateReportPreparationControls();
   setControlsDisabled(["btnClear"], !months.length && !Object.keys(DB.doctors).length);
   if (!months.length) {
     el.innerHTML = '<p class="muted">После загрузки здесь появится список месяцев и комплектность данных по каждому типу отчёта.</p>';
@@ -933,13 +934,6 @@ function deptRows(mk, deptFilter = UI.deptFilter, subFilter = UI.subFilter) {
   }
   rows.sort((a, b) => (b.r.econ.sales ?? -1) - (a.r.econ.sales ?? -1));
   return { rows, allIds: docIds };
-}
-
-function departmentDoctorIds(mk, departmentFilter = UI.departmentFilter) {
-  const docIds = doctorsForScopeInMonth(mk, departmentFilter !== "all");
-  return departmentFilter === "all"
-    ? docIds
-    : docIds.filter(id => resolvedDepartmentName(id) === departmentFilter);
 }
 
 function departmentDoctorRows(mk, departmentFilter = UI.departmentFilter) {
@@ -7658,6 +7652,10 @@ async function initApp() {
   document.getElementById("btnPickFiles").addEventListener("click", () => DESKTOP_API ? desktopPickInputFiles() : fi.click());
   document.getElementById("btnCancelImport").addEventListener("click", cancelFileImport);
   document.getElementById("btnProcessImports").addEventListener("click", processPendingImports);
+  document.getElementById("btnPrepareReports").addEventListener("click", async () => {
+    if (await prepareAllReports() && ["doctor", "department", "dept"].includes(UI.tab)) await renderAll();
+  });
+  document.getElementById("btnCancelReportPreparation").addEventListener("click", stopReportPreparation);
   document.getElementById("btnClearPendingImports").addEventListener("click", () => {
     pendingImportFiles.clear();
     renderPendingImports();

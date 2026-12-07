@@ -33,6 +33,7 @@
 <div id="reportPreparationStatus" class="notice blue report-preparation-status hidden" role="status" aria-live="polite">
   <span id="reportPreparationLabel"></span>
   <progress id="reportPreparationBar" aria-label="Подготовка готовых отчётов"></progress>
+  <button class="btn mini" id="btnCancelReportPreparation" type="button" disabled>Остановить подготовку</button>
 </div>
 
 <section id="page-data" class="page">
@@ -44,7 +45,7 @@
     Поддерживаются отчёты: <b>выработка</b> и <b>возвращаемость пациентов и КБ</b> (по врачу),
     <b>возвращаемость первички</b>, <b>пациенты по врачам с источником и первичностью</b>, <b>простой сотрудников</b>, <b>собственная запись в 1С</b> (общие).
     Тип отчёта, врач и период определяются автоматически по содержимому — имена файлов не важны.
-    Добавьте все партии, затем нажмите «Обработать выгрузки». После обработки расчёты будут сохранены для быстрого открытия отчётов.
+    Добавьте все партии, затем нажмите «Обработать выгрузки».
   </div>
   <div class="dropzone" id="dropzone">
     <div class="big">Перетащите сюда файлы, папку или ZIP-архив с выгрузками</div>
@@ -55,7 +56,7 @@
       <button class="btn danger hidden" id="btnCancelImport" type="button">Остановить импорт</button>
     </div>
     <div class="small muted" id="importProgress" role="status" aria-live="polite"></div>
-    <progress id="importProgressBar" aria-label="Ход импорта и подготовки сводок" hidden></progress>
+    <progress id="importProgressBar" aria-label="Ход импорта" hidden></progress>
   </div>
   <input type="file" id="fileInput" multiple accept=".xls,.xlsx,.json,.zip" class="hidden">
   <input type="file" id="dirInput" webkitdirectory class="hidden">
@@ -63,6 +64,10 @@
     <button class="btn primary" id="btnProcessImports" type="button" disabled>Обработать выгрузки</button>
     <span class="small muted" id="pendingImportStatus" role="status" aria-live="polite">Очередь пуста</span>
     <button class="btn mini hidden" id="btnClearPendingImports" type="button" disabled>Очистить очередь</button>
+  </div>
+  <div class="toolbar desktop-only hidden" style="margin-top:14px">
+    <button class="btn primary" id="btnPrepareReports" type="button" disabled>Подготовить отчёты</button>
+    <span class="small muted" id="reportPreparationResult" role="status" aria-live="polite"></span>
   </div>
   <div class="toolbar" style="margin-top:14px">
     <button class="btn primary" id="btnSaveSession" title="Зафиксировать текущее состояние рабочей базы со всеми изменениями этой сессии">💾 Сохранить изменения</button>

@@ -32,7 +32,8 @@ function prepareSpecializationCalculations(year, onProgress = () => {}) {
   const windows = [6, 12, 24, 36];
   const prepared = { metrics: new Map(), department: new Map(), reportBase: new Map(), basePoints: new Map(), activity: new Map(),
     kbSummary: new Map(), adminBase: new Map(), primaryPatients: new Map() };
-  const departmentScopes = [...new Map(["all", ...Object.keys(departmentGroups())]
+  const departments = ["all", ...Object.keys(departmentGroups())];
+  const departmentScopes = [...new Map(departments
     .flatMap(name => { const filters = departmentSpecializations(name); return [filters, ...filters.map(filter => [filter])]; })
     .map(filter => [JSON.stringify([...filter].sort()), filter])).values()];
   const deviceNames = new Map([...filters].map(filter => [filter, specializationDeviceNames(deptProfile(filter))]));
@@ -63,10 +64,12 @@ function prepareSpecializationCalculations(year, onProgress = () => {}) {
       }
       for (const filter of departmentScopes) {
         const totals = aggregateDeptMonth(month, filter);
-        specializationActivityMonth(month, "all", "all", scopeDoctorsInMonth(month, filter), []);
         for (const base of [totals?.akb?.primary, ...Object.values(totals?.akb?.wins || {})]) {
           if (base) delete base.clientRows;
         }
+      }
+      for (const department of departments) {
+        specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, department), []);
       }
       onProgress(index + 1, calculationMonths.length);
     }

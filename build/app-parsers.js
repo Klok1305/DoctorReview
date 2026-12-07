@@ -1125,8 +1125,9 @@ async function handleFiles(fileList, options = {}) {
   }
   fileImportInProgress = true;
   fileImportCancelRequested = false;
+  if (typeof stopReportPreparation === "function") stopReportPreparation();
   if (typeof cancelSpecializationPreparation === "function") cancelSpecializationPreparation();
-  const controlIds = ["btnPickFiles", "btnPickDir", "btnScanInput", "btnProcessImports", "btnClearPendingImports", "btnReprocessAppointments", "btnReprocessPrimaryReturn"];
+  const controlIds = ["btnPickFiles", "btnPickDir", "btnScanInput", "btnProcessImports", "btnClearPendingImports", "btnPrepareReports", "btnReprocessAppointments", "btnReprocessPrimaryReturn"];
   const controls = controlIds.map(id => document.getElementById(id)).filter(Boolean);
   const previousDisabled = controls.map(control => control.disabled);
   controls.forEach(control => { control.disabled = true; });
@@ -1285,16 +1286,7 @@ async function handleFilesBatch(fileList, options = {}) {
       toast("Не удалось записать итог импорта: " + error.message, true);
     }
   }
-  if (ok && !fileImportCancelRequested && typeof prepareAllReports === "function") {
-    setFileImportProgress("Файлы сохранены. Готовим отчёты врачей, отделений и специализаций…");
-    await yieldImportEvents();
-    const prepared = await prepareAllReports(progress => {
-      const fraction = progress.stage === "ready" ? 1 : progress.stage === "save" ? 0.95
-        : progress.stage === "load" ? 0 : Math.min(0.9, progress.completed / Math.max(1, progress.total) * 0.9);
-      setFileImportProgress(reportPreparationMessage(progress, progress.year), progress.completedYears + fraction, progress.totalYears);
-    });
-    if (!prepared && !fileImportCancelRequested) toast("Файлы сохранены. Подготовку готовых отчётов повторим при открытии раздела.", true);
-  } else if (ok && !fileImportCancelRequested && typeof prepareSpecializationYear === "function") {
+  if (!DESKTOP_API && ok && !fileImportCancelRequested && typeof prepareSpecializationYear === "function") {
     const month = DB.months[UI.deptMonth] ? UI.deptMonth : monthKeysSorted().at(-1);
     if (month) {
       const label = `Готовим сводки специализаций за ${month.slice(0, 4)} год`;

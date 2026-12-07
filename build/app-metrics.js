@@ -1404,6 +1404,10 @@ function coreDoctorsInMonth(monthKey) {
 function doctorsForScopeInMonth(monthKey, scoped = false) {
   return doctorsInMonth(monthKey);
 }
+function departmentDoctorIds(month, department) {
+  const ids = doctorsForScopeInMonth(month, department !== "all");
+  return department === "all" ? ids : ids.filter(id => resolvedDepartmentName(id) === department);
+}
 function monthKeysSorted() {
   return Object.keys(DB.months).sort();
 }

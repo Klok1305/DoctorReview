@@ -113,6 +113,7 @@ let database = null;
 const databaseWrites = new BackgroundTaskQueue({ maxQueued: 8 });
 const publicationTasks = new BackgroundTaskQueue({ maxQueued: 1 });
 const reportCalculationTasks = new BackgroundTaskQueue({ maxQueued: 24 });
+const reportReadTasks = new BackgroundTaskQueue({ maxQueued: 24 });
 const activePublicationOperations = new Map();
 let backupService = null;
 let fileService = null;
@@ -499,14 +500,18 @@ function createWindow() {
               const smokeRenderPreparedReport = renderPreparedReport;
               let smokePersistedRevision = -1;
               renderPreparedReport = (tab, draw) => {
-                if (UI.reportEager || viewerReportDoctorScope || smokePersistedRevision === metricsCalculationRevision) {
-                  return smokeRenderPreparedReport(tab, draw);
-                }
-                return saveLocal().then(saved => {
-                  if (!saved) throw Error('Smoke fixture was not saved');
-                  smokePersistedRevision = metricsCalculationRevision;
-                  return smokeRenderPreparedReport(tab, draw);
-                });
+                if (UI.reportEager || viewerReportDoctorScope) return smokeRenderPreparedReport(tab, draw);
+                return (async () => {
+                  if (smokePersistedRevision !== metricsCalculationRevision) {
+                    if (!await saveLocal()) throw Error('Smoke fixture was not saved');
+                    smokePersistedRevision = metricsCalculationRevision;
+                  }
+                  const result = await smokeRenderPreparedReport(tab, draw);
+                  const body = document.getElementById(tab === 'doctor' ? 'doctorBody' : tab === 'department' ? 'departmentBody' : 'deptBody');
+                  if (result !== false || !body.querySelector('[data-calculate-report]')) return result;
+                  const job = reportCalculationJob(tab);
+                  return renderCalculatedReport(job, draw, body, JSON.stringify([metricsCalculationRevision, job]));
+                })();
               };
               const optionalLibrariesDeferred = typeof XLSX === 'undefined' && typeof JSZip === 'undefined' && typeof html2canvas === 'undefined' && !window.jspdf;
               loadBundledLibrary('lib-xlsx', 'XLSX');
@@ -852,20 +857,22 @@ function createWindow() {
               if (!UI.reportTiming?.worker) throw Error('Report calculations did not use background preparation');
               const reportWorkerTiming = { ...UI.reportTiming };
               const coldReportTiming = { ...UI.reportTiming };
-              if (readySpecializationYear('2026') || !document.getElementById('reportPreparationStatus').classList.contains('hidden')) {
+              if (!document.getElementById('reportPreparationStatus').classList.contains('hidden')) {
                 throw Error('Opening one doctor started the yearly report preparation');
               }
               await smokeRenderPreparedReport('doctor', renderDoctorNow);
               const warmReportTiming = { ...UI.reportTiming };
-              await prepareSpecializationYear('2026-02');
-              preparedSpecializationYears.clear();
-              await prepareDesktopReportYear('2026-02', null, { cacheOnly: true });
-              await smokeRenderPreparedReport('doctor', renderDoctorNow);
+              await switchTab('data');
+              document.getElementById('btnPrepareReports').click();
+              if (!manualReportPreparation) throw Error('The prepare reports button did not start');
+              while (manualReportPreparation) await new Promise(resolve => setTimeout(resolve, 20));
+              if (reportPreparationResult !== 'Готовые отчёты сохранены') throw Error(reportPreparationResult);
+              await switchTab('doctor');
               const restoredReportTiming = { ...UI.reportTiming };
               const persistedReportPreparationValid = warmReportTiming.backgroundMs === 0
                 && restoredReportTiming.persisted && restoredReportTiming.worker
-                && readySpecializationYear('2026').metrics.size > 0;
-              if (!persistedReportPreparationValid) throw Error('Prepared reports did not survive a cleared renderer cache');
+                && [...preparedDesktopReports.values()].some(report => report.metrics.size > 0);
+              if (!persistedReportPreparationValid) throw Error('A profile did not load from the saved calculations');
               const chartsInitiallyPending = pendingReportCharts.size;
               await new Promise(resolve => setTimeout(resolve, 300));
               const fixedThreeYearBase = document.querySelector('#doctorKbWin') && UI.kbWin === 36;
@@ -1883,9 +1890,9 @@ async function runPublicationTask(event, operationId, task, payload) {
     throw new Error("Некорректный идентификатор фоновой операции");
   }
   const controller = new AbortController();
-  activePublicationOperations.set(id, { controller, senderId: event.sender.id });
+  activePublicationOperations.set(id, { controller, senderId: event.sender.id, readOnly: task === "report-view" });
   try {
-    const queue = task === "report-year" ? reportCalculationTasks : publicationTasks;
+    const queue = task === "report-year" ? reportCalculationTasks : task === "report-view" ? reportReadTasks : publicationTasks;
     return await queue.run(task, payload, {
       signal: controller.signal,
       onProgress: progress => {
@@ -1899,9 +1906,9 @@ async function runPublicationTask(event, operationId, task, payload) {
 
 function registerIpc() {
   ipcMain.handle("background:cancel", (event, operationId) => {
-    localAdminActor();
     const operation = activePublicationOperations.get(String(operationId || ""));
     if (!operation || operation.senderId !== event.sender.id) return false;
+    if (!operation.readOnly) localAdminActor();
     operation.controller.abort();
     return true;
   });
@@ -1936,8 +1943,18 @@ function registerIpc() {
     if (!/^\d{4}$/.test(String(input.year))) throw new Error("Некорректный год отчётов");
     await databaseWrites.idle();
     return runPublicationTask(event, input.operationId, "report-year", {
-      databasePath: database.databasePath, year: String(input.year), cacheOnly: input.cacheOnly === true,
+      databasePath: database.databasePath, year: String(input.year), force: input.force === true,
     });
+  });
+  ipcMain.handle("reports:read-view", (event, payload) => {
+    const input = ensureObject(payload, "готовый отчёт");
+    const selection = ensureObject(input.selection, "параметры отчёта");
+    if (![selection.doctorIds, selection.groups, selection.activityKeys].every(values =>
+      Array.isArray(values) && values.every(value => typeof value === "string"))
+        || (selection.primaryDoctorId != null && typeof selection.primaryDoctorId !== "string")) {
+      throw new Error("Некорректная выборка готового отчёта");
+    }
+    return runPublicationTask(event, input.operationId, "report-view", { databasePath: database.databasePath, selection });
   });
   ipcMain.handle("comments:list", (_event, payload) => {
     localAdminActor();
@@ -2573,6 +2590,7 @@ app.on("window-all-closed", () => app.quit());
 app.on("will-quit", () => {
   publicationTasks.close();
   reportCalculationTasks.close();
+  reportReadTasks.close();
   databaseWrites.close();
   try { if (database) database.close(); } catch (_) { /* best effort */ }
 });

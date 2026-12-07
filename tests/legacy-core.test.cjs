@@ -2662,7 +2662,7 @@ test("multiple selections wait for a single manual import and unfinished files s
   assert.deepEqual(reads, [chosen.path, scanned.path]);
   assert.deepEqual(parsed, ["first.xlsx", "second.xlsx", "inside.xlsx"]);
   assert.equal(backups, 1);
-  assert.equal(preparations, 1);
+  assert.equal(preparations, 0, "processing imports leaves report preparation to the user");
   assert.equal(controls.get("btnProcessImports").disabled, true);
   assert.equal(controls.get("pendingImportStatus").textContent, "Очередь пуста");
   assert.equal(records[1].source.path, scanned.path);
@@ -2674,7 +2674,7 @@ test("multiple selections wait for a single manual import and unfinished files s
   cancelAfterSave = true;
   await vm.runInContext("processPendingImports()", context);
   assert.deepEqual(parsed.slice(3), ["first.xlsx"]);
-  assert.equal(preparations, 1);
+  assert.equal(preparations, 0);
   assert.match(controls.get("pendingImportStatus").textContent, /ждут обработки: 1$/);
   await vm.runInContext("processPendingImports()", context);
   assert.deepEqual(parsed.slice(3), ["first.xlsx", "second.xlsx"]);
@@ -2758,7 +2758,7 @@ test("ZIP import rolls back a failed file, defers autosave safely and resumes fr
   assert.deepEqual(Object.keys(database.loadSnapshot().months), ["2026-01", "2026-02", "2026-03"]);
   assert.deepEqual(database.db.prepare("SELECT file_name, successful FROM source_files ORDER BY id").all().map(row => [row.file_name, row.successful]), [["1.xlsx", 1], ["2.xlsx", 1], ["3.xlsx", 1], ["synthetic.zip", 1]]);
   assert.equal(database.db.prepare("SELECT COUNT(*) AS n FROM import_events").get().n, 4);
-  assert.deepEqual(preparedMonths, ["2026-01", "2026-03"]);
+  assert.deepEqual(preparedMonths, [], "desktop imports do not prepare reports");
   assert.equal(progressBar.hidden, true);
 });
 

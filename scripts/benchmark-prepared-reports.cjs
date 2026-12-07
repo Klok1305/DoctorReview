@@ -33,26 +33,30 @@ async function main() {
     database.saveSnapshot(JSON.parse(vm.runInContext("JSON.stringify(DB)", c)));
     let ticks = 0, previous = performance.now(), maxEventGapMs = 0;
     const timer = setInterval(() => { const now = performance.now(); maxEventGapMs = Math.max(maxEventGapMs, now - previous); previous = now; ticks++; }, 10);
-    let cold, coldMs, warm, warmMs;
+    let cold, coldMs, selected, selectedMs;
     try {
       const start = performance.now();
       cold = await queue.run("report-year", { databasePath, year: "2026" });
       coldMs = performance.now() - start;
       const reopened = performance.now();
-      warm = await queue.run("report-year", { databasePath, year: "2026" });
-      warmMs = performance.now() - reopened;
+      selected = await queue.run("report-view", { databasePath, selection: {
+        month: "2026-12", previousMonth: "2026-11", doctorIds: ["d0"], groups: [], activityKeys: [], primaryDoctorId: "d0",
+      } });
+      selectedMs = performance.now() - reopened;
     } finally { clearInterval(timer); }
+    assert.equal(cold.ready, true);
     assert.equal(cold.fromCache, false);
-    assert.equal(warm.fromCache, true);
-    c.prepared = warm.prepared;
+    assert.equal((await queue.run("report-year", { databasePath, year: "2026" })).fromCache, true);
+    assert.ok(selected.prepared);
+    assert.ok([...selected.prepared.metrics.keys()].every(key => JSON.parse(key)[0] === "d0"));
+    c.prepared = selected.prepared;
     vm.runInContext("hydratePreparedReportYear(prepared);specializationCalculations=prepared;preparedMetricsForRender=prepared.metrics", c);
     const start = performance.now();
-    const totals = vm.runInContext(`Object.keys(DB.doctors).map(id=>computeMetrics(id,'2026-12').econ.sales);
-      aggregateDeptMonth('2026-12',departmentSpecializations('A')).econ.sales`, c);
+    const sales = vm.runInContext("computeMetrics('d0','2026-12').econ.sales", c);
     const lookupMs = performance.now() - start;
-    assert.equal(totals, fixture.doctors * 112000);
-    const result = { fixture, coldPreparationMs: coldMs, persistedLoadMs: warmMs, preparedLookupMs: lookupMs,
-      reuseFactor: coldMs / warmMs, compressedBytes: database.db.prepare("SELECT length(payload) AS bytes FROM report_calculations").get().bytes,
+    assert.equal(sales, 112000);
+    const result = { fixture, coldPreparationMs: coldMs, selectedReportLoadMs: selectedMs, preparedLookupMs: lookupMs,
+      reuseFactor: coldMs / selectedMs, compressedBytes: database.db.prepare("SELECT sum(length(payload)) AS bytes FROM report_calculation_parts").get().bytes,
       mainThreadTicks: ticks, maxEventGapMs };
     fs.mkdirSync(path.join(root, "tmp"), { recursive: true });
     fs.writeFileSync(path.join(root, "tmp", "prepared-report-benchmark.json"), JSON.stringify(result, null, 2));
