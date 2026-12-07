@@ -1482,7 +1482,7 @@ footer.app-footer { text-align: center; color: var(--muted); font-size: 12px; pa
   <div class="toolbar" style="margin-top:14px">
     <button class="btn primary" id="btnSaveSession" title="Зафиксировать текущее состояние рабочей базы со всеми изменениями этой сессии">💾 Сохранить изменения</button>
     <span class="small muted" id="sessionSaveStatus" role="status" aria-live="polite"></span>
-    <button class="btn" id="btnAutosave" title="База будет автоматически записываться в выбранный файл при каждом изменении (Chrome/Edge)">⚡ Автосохранение в файл</button>
+    <button class="btn" id="btnAutosave" title="Изменения данных записываются в выбранный JSON автоматически. Чтобы включить последние комментарии, нажмите «Сохранить изменения» (Chrome/Edge).">⚡ Автосохранение в файл</button>
     <span class="small muted" id="autosaveStatus"></span>
   </div>
     </div>
@@ -2213,15 +2213,17 @@ function(t){t.__bidiEngine__=t.prototype.__bidiEngine__=function(t){var r,n,i,a,
 
 const APP_VERSION = 4;
 const LS_KEY = "dpi_app_db_v1"; // ключ не меняем — миграция по полю version
+const LS_NOTES_KEY = "dpi_app_dynamic_notes";
 const PORTABLE_JSON_FORMAT = "klinvekt-portable-json";
 const DESKTOP_API = window.desktopAPI || null;
 let bundledXlsxSource = null;
 let DESKTOP_STATE = null;
-let DESKTOP_DATABASE_LOADED = false;
+let desktopSnapshotNeeded = true;
 const desktopSaveQueue = [];
 let desktopWriterPromise = null;
 let rendererImportMutation = null;
 let desktopDataRevision = 0;
+let browserSnapshotId = null;
 
 function loadBundledLibrary(id, globalName) {
   if (globalThis[globalName]) return globalThis[globalName];
@@ -3714,12 +3716,16 @@ function applyLoadedDatabase(parsed) {
   const db = migrateDB(parsed);
   if (!db) return false;
   const versionUpgraded = db.version !== APP_VERSION;
+  delete db.localSnapshotId;
   DB = db;
   DB.version = APP_VERSION;
   if (DB.settings.showScores == null) DB.settings.showScores = true;
   const normalized = normalizeProfiles();
   for (const mk of Object.keys(DB.months)) ensureMonth(mk);
-  if (normalized || versionUpgraded) setTimeout(() => { saveLocal(); }, 0);
+  if (normalized || versionUpgraded) {
+    if (DESKTOP_API) desktopSnapshotNeeded = true;
+    setTimeout(() => { saveLocal(); }, 0);
+  }
   return true;
 }
 
@@ -3738,6 +3744,7 @@ async function flushDesktopSaveQueue() {
         summary = job.records == null
           ? await DESKTOP_API.saveDatabase(job.snapshot)
           : await DESKTOP_API.saveImport({ snapshot: job.snapshot, records: job.records });
+        desktopSnapshotNeeded = false;
       }
       if (summary && Number.isInteger(Number(summary.dataRevision))) desktopDataRevision = Number(summary.dataRevision);
       if (DESKTOP_STATE) DESKTOP_STATE.summary = summary;
@@ -3747,6 +3754,7 @@ async function flushDesktopSaveQueue() {
     updateHeaderStatus();
     return true;
   } catch (error) {
+    desktopSnapshotNeeded = true;
     if (job) job.waiters.forEach(resolve => resolve(false));
     // Не записываем более поздний снимок, который может зависеть от отказавшего импорта.
     for (const pending of desktopSaveQueue.splice(0)) pending.waiters.forEach(resolve => resolve(false));
@@ -3772,7 +3780,7 @@ function queueDesktopSnapshot(snapshot, records = null) {
   const saved = new Promise(resolve => {
     const tail = desktopSaveQueue[desktopSaveQueue.length - 1];
     // Обычные ожидающие снимки объединяются; импорт — отдельная атомарная команда.
-    if (records == null && tail && tail.records == null) {
+    if (records == null && tail && tail.records == null && !tail.mutation) {
       tail.snapshot = snapshot;
       tail.waiters.push(resolve);
     } else {
@@ -3860,6 +3868,24 @@ async function withImportMutation(action) {
   }
 }
 
+async function savePendingChanges() {
+  if (!DESKTOP_API) return saveLocal();
+  if (rendererImportMutation) await rendererImportMutation.promise;
+  while (desktopWriterPromise) await desktopWriterPromise;
+  return desktopSnapshotNeeded ? saveLocal() : true;
+}
+
+function saveBrowserNotes() {
+  try {
+    localStorage.setItem(LS_NOTES_KEY, JSON.stringify({ snapshotId: browserSnapshotId, notes: DB.dynamicNotes || {} }));
+    setAutosaveStatus(`комментарии сохранены в браузере (${autosaveTime()})`);
+    return true;
+  } catch (error) {
+    toast("Не удалось сохранить комментарий в браузере: " + error.message, true);
+    return false;
+  }
+}
+
 function saveLocal(request = null) {
   const importRecords = Array.isArray(request) ? request : null;
   const options = !importRecords && request && typeof request === "object" ? request : null;
@@ -3877,7 +3903,9 @@ function saveLocal(request = null) {
     clearMetricsCache();
   }
   if (typeof scheduleReportPreparation === "function" && previousCalculationRevision !== metricsCalculationRevision) scheduleReportPreparation();
-  if (rendererImportMutation && importRecords == null) {
+  const notesOnly = options?.dynamicNotes === true && Object.keys(options).length === 1;
+  if (!DESKTOP_API && notesOnly && browserSnapshotId !== undefined) return Promise.resolve(saveBrowserNotes());
+  if (rendererImportMutation && importRecords == null && !(notesOnly && DESKTOP_API?.saveDatabaseMutation)) {
     rendererImportMutation.requested = true;
     return rendererImportMutation.promise;
   }
@@ -3886,6 +3914,7 @@ function saveLocal(request = null) {
       try {
         return queueDesktopMutation(desktopMutationFor(options || {}, importRecords), importRecords);
       } catch (e) {
+        desktopSnapshotNeeded = true;
         console.warn("database mutation serialization failed", e);
         toast("⚠ Не удалось подготовить изменения базы к сохранению: " + e.message, true);
         return Promise.resolve(false);
@@ -3896,6 +3925,7 @@ function saveLocal(request = null) {
   try {
     snapshot = JSON.stringify(DB);
   } catch (e) {
+    if (DESKTOP_API) desktopSnapshotNeeded = true;
     console.warn("database serialization failed", e);
     toast("⚠ Не удалось подготовить базу к сохранению: " + e.message, true);
     updateHeaderStatus();
@@ -3905,10 +3935,14 @@ function saveLocal(request = null) {
     return queueDesktopSnapshot(snapshot, importRecords);
   }
   let localSaved = false;
+  browserSnapshotId = undefined;
   try {
-    // Синхронная локальная копия создаётся до перерисовки интерфейса.
-    localStorage.setItem(LS_KEY, snapshot);
+    // Метка связывает отдельное сохранение комментариев с этой локальной базой.
+    const snapshotId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem(LS_KEY, `{"localSnapshotId":"${snapshotId}",${snapshot.slice(1)}`);
+    browserSnapshotId = snapshotId;
     localSaved = true;
+    if (localStorage.getItem(LS_NOTES_KEY) != null) localStorage.removeItem(LS_NOTES_KEY);
   } catch (e) {
     console.warn("localStorage save failed", e);
     toast("⚠ Не удалось сохранить в браузере (переполнение?) — сохраните базу в файл!", true);
@@ -3921,9 +3955,15 @@ function saveLocal(request = null) {
 function loadLocal() {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    applyLoadedDatabase(parsed);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      browserSnapshotId = parsed?.localSnapshotId ?? null;
+      if (!applyLoadedDatabase(parsed)) return;
+    }
+    const savedNotes = JSON.parse(localStorage.getItem(LS_NOTES_KEY));
+    if (savedNotes?.snapshotId === browserSnapshotId && savedNotes.notes && typeof savedNotes.notes === "object") {
+      DB.dynamicNotes = savedNotes.notes;
+    }
   } catch (e) {
     console.warn("localStorage load failed", e);
   }
@@ -3945,10 +3985,10 @@ async function loadDesktopDatabase() {
     }
     delete snapshot.monthKeys;
   }
+  desktopSnapshotNeeded = !snapshot;
   if (snapshot && !applyLoadedDatabase(snapshot)) {
     throw new Error("Рабочая база создана несовместимой версией приложения");
   }
-  DESKTOP_DATABASE_LOADED = Boolean(snapshot);
   if (DESKTOP_STATE.config) setAutosaveStatus(`SQLite · ${DESKTOP_STATE.config.databasePath}`);
   return DESKTOP_STATE;
 }
@@ -4159,7 +4199,7 @@ async function connectAutosave() {
     setAutosaveStatus("подключено: " + autosaveHandle.name);
     const saved = await writeAutosave(true);
     if (!saved) throw new Error("не получено разрешение на запись");
-    toast("Автосохранение подключено — база сразу записывается в " + autosaveHandle.name + " после каждого изменения");
+    toast("Изменения данных будут записываться в " + autosaveHandle.name + " автоматически");
     renderAll();
   } catch (e) {
     if (e.name !== "AbortError") toast("Не удалось подключить автосохранение: " + e.message, true);
@@ -4250,6 +4290,7 @@ function importDBFile(file) {
           if (typeof DESKTOP_API.importJson !== "function") throw new Error("эта версия приложения не поддерживает полную JSON-копию");
           const restored = await DESKTOP_API.importJson(String(reader.result));
           if (!applyLoadedDatabase(restored.snapshot)) throw new Error("версия данных не поддерживается");
+          desktopDataRevision = restored.summary.dataRevision;
           if (DESKTOP_STATE) DESKTOP_STATE.summary = restored.summary;
           if (typeof refreshViewerPublicationAccess === "function") await refreshViewerPublicationAccess();
           renderAll();
@@ -7878,8 +7919,13 @@ function prepareDesktopReportYear(month, onProgress) {
       await new Promise(resolve => setTimeout(resolve, 0));
       if (typeof desktopWriterPromise !== "undefined" && desktopWriterPromise) await desktopWriterPromise;
       if (settled || revision !== metricsCalculationRevision) return task.finish({});
+      const requestedRevision = desktopDataRevision;
       const result = await DESKTOP_API.prepareReportYear({ year, operationId: task.operationId });
-      if (result.dataRevision !== desktopDataRevision) return task.finish({});
+      if (result.dataRevision > desktopDataRevision && desktopWriterPromise) await desktopWriterPromise;
+      // Notes can advance the database revision without changing the report inputs.
+      if (!Number.isInteger(result.dataRevision) || result.dataRevision < requestedRevision || result.dataRevision > desktopDataRevision) {
+        return task.finish({});
+      }
       task.finish(result);
     })().catch(error => task.finish({ error }));
   });
@@ -9326,9 +9372,9 @@ async function saveSessionState() {
   const oldLabel = button.textContent;
   button.disabled = true;
   button.textContent = "⏳ Сохраняю…";
-  if (status) status.textContent = "Фиксирую текущее состояние базы…";
+  if (status) status.textContent = "Подтверждаю сохранение изменений…";
   try {
-    const saved = await saveLocal();
+    const saved = await savePendingChanges();
     if (!saved) throw new Error("хранилище не подтвердило запись");
     const destination = DESKTOP_API ? "в рабочую базу SQLite" : "в локальную базу браузера";
     const message = `Сохранено ${destination} · ${autosaveTime()}`;
@@ -11659,13 +11705,10 @@ function saveDynamicNarrative(blkId) {
   const html = sanitizeDynamicNarrativeHtml(el.innerHTML);
   const text = dynamicNarrativeTextFromHtml(html);
   if (!DB.dynamicNotes || typeof DB.dynamicNotes !== "object") DB.dynamicNotes = {};
-  DB.dynamicNotes[el.dataset.noteKey] = { format: "rich-v1", html, text };
+  const note = { format: "rich-v1", html, text };
+  DB.dynamicNotes[el.dataset.noteKey] = note;
   el.innerHTML = html;
-  el.classList.add("is-saved");
-  const badge = document.getElementById(blkId + "_narrative_status");
-  if (badge) { badge.textContent = "сохранено вручную"; badge.className = "badge good"; }
-  saveLocal({ dynamicNotes: true });
-  toast("Комментарий сохранён и показан полностью");
+  return persistDynamicNarrative(blkId, el, note);
 }
 
 function resetDynamicNarrative(blkId) {
@@ -11675,11 +11718,24 @@ function resetDynamicNarrative(blkId) {
   let suggested = "";
   try { suggested = decodeURIComponent(el.dataset.suggestedNote || ""); } catch (_) { suggested = ""; }
   el.innerHTML = dynamicNarrativePlainHtml(suggested);
+  return persistDynamicNarrative(blkId, el);
+}
+
+async function persistDynamicNarrative(blkId, el, note) {
+  const markup = el.innerHTML;
   el.classList.remove("is-saved");
   const badge = document.getElementById(blkId + "_narrative_status");
-  if (badge) { badge.textContent = "черновик по показателям"; badge.className = "badge"; }
-  saveLocal({ dynamicNotes: true });
-  toast("Комментарий обновлён по текущим показателям");
+  if (badge) { badge.textContent = "сохраняется…"; badge.className = "badge info"; }
+  const saved = await saveLocal({ dynamicNotes: true });
+  if (!el.isConnected || DB.dynamicNotes?.[el.dataset.noteKey] !== note || el.innerHTML !== markup) return saved;
+  if (!saved) { markDynamicNarrativeDirty(blkId); return false; }
+  el.classList.toggle("is-saved", Boolean(note));
+  if (badge) {
+    badge.textContent = note ? "сохранено вручную" : "черновик по показателям";
+    badge.className = note ? "badge good" : "badge";
+  }
+  toast(note ? "Комментарий сохранён" : "Комментарий обновлён по текущим показателям");
+  return true;
 }
 
 function dynamicsGrowthRiskHtml(dyn, limit = 6) {
@@ -14324,7 +14380,7 @@ async function composeViewerDashboardHtml(target, periodKey, context, comments, 
 
 async function buildCloudPublicationPayload(onProgress = () => {}, isCanceled = () => false) {
   await saveVisibleCommentDrafts();
-  if (!await saveLocal()) throw new Error("Не удалось сохранить текущую рабочую базу");
+  if (!await savePendingChanges()) throw new Error("Не удалось сохранить текущую рабочую базу");
   const doctorIds = sortDoctorIdsAlphabetically(Object.keys(DB.doctors).filter(isPublishableDoctor));
   const doctors = doctorIds.map(doctorId => ({ doctorId, displayName: doctorName(doctorId),
     department: resolvedDepartmentName(doctorId) || "", specialization: resolvedSpecializationName(doctorId) || "" }));
@@ -14574,7 +14630,7 @@ async function exportViewerPackage(format = "html", { allReportDoctors = false }
   UI.showLabels = true;
   try {
     await saveVisibleCommentDrafts();
-    if (!await saveLocal()) throw new Error("Не удалось сохранить текущую рабочую базу");
+    if (!await savePendingChanges()) throw new Error("Не удалось сохранить текущую рабочую базу");
     const doctors = eligibleDoctorIds.map(doctorId => ({
       doctorId,
       displayName: doctorName(doctorId),

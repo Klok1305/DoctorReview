@@ -581,9 +581,9 @@ async function saveSessionState() {
   const oldLabel = button.textContent;
   button.disabled = true;
   button.textContent = "⏳ Сохраняю…";
-  if (status) status.textContent = "Фиксирую текущее состояние базы…";
+  if (status) status.textContent = "Подтверждаю сохранение изменений…";
   try {
-    const saved = await saveLocal();
+    const saved = await savePendingChanges();
     if (!saved) throw new Error("хранилище не подтвердило запись");
     const destination = DESKTOP_API ? "в рабочую базу SQLite" : "в локальную базу браузера";
     const message = `Сохранено ${destination} · ${autosaveTime()}`;
@@ -2914,13 +2914,10 @@ function saveDynamicNarrative(blkId) {
   const html = sanitizeDynamicNarrativeHtml(el.innerHTML);
   const text = dynamicNarrativeTextFromHtml(html);
   if (!DB.dynamicNotes || typeof DB.dynamicNotes !== "object") DB.dynamicNotes = {};
-  DB.dynamicNotes[el.dataset.noteKey] = { format: "rich-v1", html, text };
+  const note = { format: "rich-v1", html, text };
+  DB.dynamicNotes[el.dataset.noteKey] = note;
   el.innerHTML = html;
-  el.classList.add("is-saved");
-  const badge = document.getElementById(blkId + "_narrative_status");
-  if (badge) { badge.textContent = "сохранено вручную"; badge.className = "badge good"; }
-  saveLocal({ dynamicNotes: true });
-  toast("Комментарий сохранён и показан полностью");
+  return persistDynamicNarrative(blkId, el, note);
 }
 
 function resetDynamicNarrative(blkId) {
@@ -2930,11 +2927,24 @@ function resetDynamicNarrative(blkId) {
   let suggested = "";
   try { suggested = decodeURIComponent(el.dataset.suggestedNote || ""); } catch (_) { suggested = ""; }
   el.innerHTML = dynamicNarrativePlainHtml(suggested);
+  return persistDynamicNarrative(blkId, el);
+}
+
+async function persistDynamicNarrative(blkId, el, note) {
+  const markup = el.innerHTML;
   el.classList.remove("is-saved");
   const badge = document.getElementById(blkId + "_narrative_status");
-  if (badge) { badge.textContent = "черновик по показателям"; badge.className = "badge"; }
-  saveLocal({ dynamicNotes: true });
-  toast("Комментарий обновлён по текущим показателям");
+  if (badge) { badge.textContent = "сохраняется…"; badge.className = "badge info"; }
+  const saved = await saveLocal({ dynamicNotes: true });
+  if (!el.isConnected || DB.dynamicNotes?.[el.dataset.noteKey] !== note || el.innerHTML !== markup) return saved;
+  if (!saved) { markDynamicNarrativeDirty(blkId); return false; }
+  el.classList.toggle("is-saved", Boolean(note));
+  if (badge) {
+    badge.textContent = note ? "сохранено вручную" : "черновик по показателям";
+    badge.className = note ? "badge good" : "badge";
+  }
+  toast(note ? "Комментарий сохранён" : "Комментарий обновлён по текущим показателям");
+  return true;
 }
 
 function dynamicsGrowthRiskHtml(dyn, limit = 6) {
@@ -5579,7 +5589,7 @@ async function composeViewerDashboardHtml(target, periodKey, context, comments, 
 
 async function buildCloudPublicationPayload(onProgress = () => {}, isCanceled = () => false) {
   await saveVisibleCommentDrafts();
-  if (!await saveLocal()) throw new Error("Не удалось сохранить текущую рабочую базу");
+  if (!await savePendingChanges()) throw new Error("Не удалось сохранить текущую рабочую базу");
   const doctorIds = sortDoctorIdsAlphabetically(Object.keys(DB.doctors).filter(isPublishableDoctor));
   const doctors = doctorIds.map(doctorId => ({ doctorId, displayName: doctorName(doctorId),
     department: resolvedDepartmentName(doctorId) || "", specialization: resolvedSpecializationName(doctorId) || "" }));
@@ -5829,7 +5839,7 @@ async function exportViewerPackage(format = "html", { allReportDoctors = false }
   UI.showLabels = true;
   try {
     await saveVisibleCommentDrafts();
-    if (!await saveLocal()) throw new Error("Не удалось сохранить текущую рабочую базу");
+    if (!await savePendingChanges()) throw new Error("Не удалось сохранить текущую рабочую базу");
     const doctors = eligibleDoctorIds.map(doctorId => ({
       doctorId,
       displayName: doctorName(doctorId),

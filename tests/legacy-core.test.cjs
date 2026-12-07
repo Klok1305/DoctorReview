@@ -2877,6 +2877,100 @@ test("desktop autosave works immediately without an authentication session", asy
   assert.ok(snapshot.months["2026-01"]);
 });
 
+test("saving the desktop session waits for the comment write without resaving reports", async () => {
+  const writes = [], preparations = [];
+  let release, notifyStarted, failMutation = false;
+  const started = new Promise(resolve => { notifyStarted = resolve; });
+  const gate = new Promise(resolve => { release = resolve; });
+  const context = createContext({ desktopAPI: {
+    saveDatabase: async json => { writes.push(JSON.parse(json)); return { dataRevision: writes.length }; },
+    saveDatabaseMutation: async mutation => {
+      writes.push(JSON.parse(JSON.stringify(mutation)));
+      notifyStarted();
+      await gate;
+      if (failMutation) throw new Error("synthetic write failure");
+      return { dataRevision: writes.length };
+    },
+  } });
+  const button = { textContent: "Сохранить изменения", disabled: false };
+  context.document.getElementById = id => id === "btnSaveSession" ? button : null;
+  context.scheduleReportPreparation = () => preparations.push(true);
+  context.console = { ...console, error() {} };
+  const ui = fs.readFileSync(path.join(build, "app-ui.js"), "utf8");
+  vm.runInContext(ui.slice(ui.indexOf("async function saveSessionState"), ui.indexOf("function renderData")), context);
+  vm.runInContext("toast = () => {}", context);
+  assert.equal(await vm.runInContext("DB.months['2026-01'] = emptyMonth(); saveLocal()", context), true);
+
+  const note = vm.runInContext("DB.dynamicNotes.note = 'Комментарий'; saveLocal({ dynamicNotes: true })", context);
+  await started;
+  const saved = vm.runInContext("saveSessionState()", context);
+  assert.equal(button.disabled, true);
+  assert.equal(writes.length, 2);
+  release();
+  assert.equal(await note, true);
+  assert.equal(await saved, true);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(writes[1].dynamicNotes, { note: "Комментарий" });
+  assert.deepEqual(writes[1].months, {});
+  assert.equal(preparations.length, 1, "only the initial data save invalidates reports");
+
+  failMutation = true;
+  assert.equal(await vm.runInContext("DB.dynamicNotes.note = 'Повтор'; saveLocal({ dynamicNotes: true })", context), false);
+  assert.equal(await vm.runInContext("saveSessionState()", context), true);
+  assert.equal(writes.length, 4);
+  assert.equal(writes[3].dynamicNotes.note, "Повтор");
+});
+
+test("browser notes survive reopening without rewriting the database or connected JSON file", async () => {
+  const storage = new Map(), fileWrites = [];
+  const localStorage = {
+    getItem: key => storage.get(key) ?? null,
+    setItem: (key, value) => storage.set(key, value),
+    removeItem: key => storage.delete(key),
+  };
+  const fileHandle = {
+    name: "test.json",
+    queryPermission: async () => "granted",
+    createWritable: async () => ({
+      write: async value => fileWrites.push(JSON.parse(value)),
+      close: async () => {},
+    }),
+  };
+  const open = () => {
+    const context = createContext();
+    Object.assign(context, { localStorage, fileHandle });
+    vm.runInContext("loadLocal(); autosaveHandle = fileHandle", context);
+    return context;
+  };
+  const original = createContext();
+  const legacy = vm.runInContext(`
+    normalizeProfiles();
+    DB.months['2026-01'] = emptyMonth();
+    DB.dynamicNotes.legacy = 'Старый комментарий';
+    JSON.stringify(DB)
+  `, original);
+  const key = vm.runInContext("LS_KEY", original);
+  localStorage.setItem(key, legacy);
+
+  const context = open();
+  assert.equal(await vm.runInContext("DB.dynamicNotes.note = 'Новый комментарий'; saveLocal({ dynamicNotes: true })", context), true);
+  assert.ok(localStorage.getItem(key) === legacy, "the base snapshot was rewritten");
+  assert.equal(fileWrites.length, 0);
+
+  const reopened = open();
+  assert.equal(vm.runInContext("DB.dynamicNotes.legacy", reopened), "Старый комментарий");
+  assert.equal(vm.runInContext("DB.dynamicNotes.note", reopened), "Новый комментарий");
+  assert.equal(await vm.runInContext("delete DB.dynamicNotes.legacy; saveLocal({ dynamicNotes: true })", reopened), true);
+  assert.equal(vm.runInContext("DB.dynamicNotes.legacy", open()), undefined);
+  assert.equal(fileWrites.length, 0);
+
+  assert.equal(await vm.runInContext("saveLocal()", reopened), true);
+  assert.equal(fileWrites.length, 1);
+  assert.deepEqual(fileWrites[0].dynamicNotes, { note: "Новый комментарий" });
+  assert.ok(fileWrites[0].months["2026-01"]);
+  assert.equal(vm.runInContext("DB.dynamicNotes.note", open()), "Новый комментарий");
+});
+
 test("browser save confirms and stores the complete current session snapshot", async () => {
   const context = createContext();
   const saved = await vm.runInContext(`(async () => {

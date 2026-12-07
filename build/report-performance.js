@@ -82,8 +82,13 @@ function prepareDesktopReportYear(month, onProgress) {
       await new Promise(resolve => setTimeout(resolve, 0));
       if (typeof desktopWriterPromise !== "undefined" && desktopWriterPromise) await desktopWriterPromise;
       if (settled || revision !== metricsCalculationRevision) return task.finish({});
+      const requestedRevision = desktopDataRevision;
       const result = await DESKTOP_API.prepareReportYear({ year, operationId: task.operationId });
-      if (result.dataRevision !== desktopDataRevision) return task.finish({});
+      if (result.dataRevision > desktopDataRevision && desktopWriterPromise) await desktopWriterPromise;
+      // Notes can advance the database revision without changing the report inputs.
+      if (!Number.isInteger(result.dataRevision) || result.dataRevision < requestedRevision || result.dataRevision > desktopDataRevision) {
+        return task.finish({});
+      }
       task.finish(result);
     })().catch(error => task.finish({ error }));
   });

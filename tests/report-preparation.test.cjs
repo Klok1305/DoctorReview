@@ -125,6 +125,7 @@ test("desktop report switches share one prepared year and discard replies from a
   const api = {
     prepareReportYear: async request => { requests.push(request); return delay ? new Promise(resolve => { reply = resolve; }) : structuredClone(readyByYear[request.year]); },
     cancelBackgroundOperation: async operationId => { cancellations.push(operationId); },
+    saveDatabaseMutation: async mutation => database.saveMutation(mutation),
   };
   const c = context(snapshot, api);
   Object.assign(c, { UI: { deptMonth: "2026-03", deptFilter: "X", subFilter: "all", docMonth: "2026-03", docId: "d0", departmentMonth: "2026-03", departmentFilter: "A" },
@@ -150,10 +151,17 @@ test("desktop report switches share one prepared year and discard replies from a
   assert.ok(requests.every(request => Object.keys(request).sort().join(",") === "operationId,year"));
   delay = true;
   vm.runInContext("invalidateMetricsCache({settings:true})", c);
+  const pendingWithNote = vm.runInContext("prepareSpecializationYear('2026-03')", c);
+  await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(await vm.runInContext("DB.dynamicNotes.note = 'Обычный комментарий'; saveLocal({dynamicNotes:true})", c), true);
+  reply(structuredClone(ready));
+  assert.ok(await pendingWithNote, "a comment write does not invalidate a running report preparation");
+
+  vm.runInContext("invalidateMetricsCache({settings:true})", c);
   const pending = vm.runInContext("prepareSpecializationYear('2026-03')", c);
   await new Promise(resolve => setTimeout(resolve, 5));
   vm.runInContext("invalidateMetricsCache({months:['2026-01']})", c);
-  reply(structuredClone(ready));
+  reply(structuredClone({ ...ready, dataRevision: database.summary().dataRevision }));
   assert.equal(await pending, null);
   assert.equal(vm.runInContext("readySpecializationYear('2026')", c), null);
 });

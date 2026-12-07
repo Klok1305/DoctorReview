@@ -5,15 +5,17 @@
 
 const APP_VERSION = 4;
 const LS_KEY = "dpi_app_db_v1"; // ключ не меняем — миграция по полю version
+const LS_NOTES_KEY = "dpi_app_dynamic_notes";
 const PORTABLE_JSON_FORMAT = "klinvekt-portable-json";
 const DESKTOP_API = window.desktopAPI || null;
 let bundledXlsxSource = null;
 let DESKTOP_STATE = null;
-let DESKTOP_DATABASE_LOADED = false;
+let desktopSnapshotNeeded = true;
 const desktopSaveQueue = [];
 let desktopWriterPromise = null;
 let rendererImportMutation = null;
 let desktopDataRevision = 0;
+let browserSnapshotId = null;
 
 function loadBundledLibrary(id, globalName) {
   if (globalThis[globalName]) return globalThis[globalName];
@@ -1506,12 +1508,16 @@ function applyLoadedDatabase(parsed) {
   const db = migrateDB(parsed);
   if (!db) return false;
   const versionUpgraded = db.version !== APP_VERSION;
+  delete db.localSnapshotId;
   DB = db;
   DB.version = APP_VERSION;
   if (DB.settings.showScores == null) DB.settings.showScores = true;
   const normalized = normalizeProfiles();
   for (const mk of Object.keys(DB.months)) ensureMonth(mk);
-  if (normalized || versionUpgraded) setTimeout(() => { saveLocal(); }, 0);
+  if (normalized || versionUpgraded) {
+    if (DESKTOP_API) desktopSnapshotNeeded = true;
+    setTimeout(() => { saveLocal(); }, 0);
+  }
   return true;
 }
 
@@ -1530,6 +1536,7 @@ async function flushDesktopSaveQueue() {
         summary = job.records == null
           ? await DESKTOP_API.saveDatabase(job.snapshot)
           : await DESKTOP_API.saveImport({ snapshot: job.snapshot, records: job.records });
+        desktopSnapshotNeeded = false;
       }
       if (summary && Number.isInteger(Number(summary.dataRevision))) desktopDataRevision = Number(summary.dataRevision);
       if (DESKTOP_STATE) DESKTOP_STATE.summary = summary;
@@ -1539,6 +1546,7 @@ async function flushDesktopSaveQueue() {
     updateHeaderStatus();
     return true;
   } catch (error) {
+    desktopSnapshotNeeded = true;
     if (job) job.waiters.forEach(resolve => resolve(false));
     // Не записываем более поздний снимок, который может зависеть от отказавшего импорта.
     for (const pending of desktopSaveQueue.splice(0)) pending.waiters.forEach(resolve => resolve(false));
@@ -1564,7 +1572,7 @@ function queueDesktopSnapshot(snapshot, records = null) {
   const saved = new Promise(resolve => {
     const tail = desktopSaveQueue[desktopSaveQueue.length - 1];
     // Обычные ожидающие снимки объединяются; импорт — отдельная атомарная команда.
-    if (records == null && tail && tail.records == null) {
+    if (records == null && tail && tail.records == null && !tail.mutation) {
       tail.snapshot = snapshot;
       tail.waiters.push(resolve);
     } else {
@@ -1652,6 +1660,24 @@ async function withImportMutation(action) {
   }
 }
 
+async function savePendingChanges() {
+  if (!DESKTOP_API) return saveLocal();
+  if (rendererImportMutation) await rendererImportMutation.promise;
+  while (desktopWriterPromise) await desktopWriterPromise;
+  return desktopSnapshotNeeded ? saveLocal() : true;
+}
+
+function saveBrowserNotes() {
+  try {
+    localStorage.setItem(LS_NOTES_KEY, JSON.stringify({ snapshotId: browserSnapshotId, notes: DB.dynamicNotes || {} }));
+    setAutosaveStatus(`комментарии сохранены в браузере (${autosaveTime()})`);
+    return true;
+  } catch (error) {
+    toast("Не удалось сохранить комментарий в браузере: " + error.message, true);
+    return false;
+  }
+}
+
 function saveLocal(request = null) {
   const importRecords = Array.isArray(request) ? request : null;
   const options = !importRecords && request && typeof request === "object" ? request : null;
@@ -1669,7 +1695,9 @@ function saveLocal(request = null) {
     clearMetricsCache();
   }
   if (typeof scheduleReportPreparation === "function" && previousCalculationRevision !== metricsCalculationRevision) scheduleReportPreparation();
-  if (rendererImportMutation && importRecords == null) {
+  const notesOnly = options?.dynamicNotes === true && Object.keys(options).length === 1;
+  if (!DESKTOP_API && notesOnly && browserSnapshotId !== undefined) return Promise.resolve(saveBrowserNotes());
+  if (rendererImportMutation && importRecords == null && !(notesOnly && DESKTOP_API?.saveDatabaseMutation)) {
     rendererImportMutation.requested = true;
     return rendererImportMutation.promise;
   }
@@ -1678,6 +1706,7 @@ function saveLocal(request = null) {
       try {
         return queueDesktopMutation(desktopMutationFor(options || {}, importRecords), importRecords);
       } catch (e) {
+        desktopSnapshotNeeded = true;
         console.warn("database mutation serialization failed", e);
         toast("⚠ Не удалось подготовить изменения базы к сохранению: " + e.message, true);
         return Promise.resolve(false);
@@ -1688,6 +1717,7 @@ function saveLocal(request = null) {
   try {
     snapshot = JSON.stringify(DB);
   } catch (e) {
+    if (DESKTOP_API) desktopSnapshotNeeded = true;
     console.warn("database serialization failed", e);
     toast("⚠ Не удалось подготовить базу к сохранению: " + e.message, true);
     updateHeaderStatus();
@@ -1697,10 +1727,14 @@ function saveLocal(request = null) {
     return queueDesktopSnapshot(snapshot, importRecords);
   }
   let localSaved = false;
+  browserSnapshotId = undefined;
   try {
-    // Синхронная локальная копия создаётся до перерисовки интерфейса.
-    localStorage.setItem(LS_KEY, snapshot);
+    // Метка связывает отдельное сохранение комментариев с этой локальной базой.
+    const snapshotId = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    localStorage.setItem(LS_KEY, `{"localSnapshotId":"${snapshotId}",${snapshot.slice(1)}`);
+    browserSnapshotId = snapshotId;
     localSaved = true;
+    if (localStorage.getItem(LS_NOTES_KEY) != null) localStorage.removeItem(LS_NOTES_KEY);
   } catch (e) {
     console.warn("localStorage save failed", e);
     toast("⚠ Не удалось сохранить в браузере (переполнение?) — сохраните базу в файл!", true);
@@ -1713,9 +1747,15 @@ function saveLocal(request = null) {
 function loadLocal() {
   try {
     const raw = localStorage.getItem(LS_KEY);
-    if (!raw) return;
-    const parsed = JSON.parse(raw);
-    applyLoadedDatabase(parsed);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      browserSnapshotId = parsed?.localSnapshotId ?? null;
+      if (!applyLoadedDatabase(parsed)) return;
+    }
+    const savedNotes = JSON.parse(localStorage.getItem(LS_NOTES_KEY));
+    if (savedNotes?.snapshotId === browserSnapshotId && savedNotes.notes && typeof savedNotes.notes === "object") {
+      DB.dynamicNotes = savedNotes.notes;
+    }
   } catch (e) {
     console.warn("localStorage load failed", e);
   }
@@ -1737,10 +1777,10 @@ async function loadDesktopDatabase() {
     }
     delete snapshot.monthKeys;
   }
+  desktopSnapshotNeeded = !snapshot;
   if (snapshot && !applyLoadedDatabase(snapshot)) {
     throw new Error("Рабочая база создана несовместимой версией приложения");
   }
-  DESKTOP_DATABASE_LOADED = Boolean(snapshot);
   if (DESKTOP_STATE.config) setAutosaveStatus(`SQLite · ${DESKTOP_STATE.config.databasePath}`);
   return DESKTOP_STATE;
 }
@@ -1951,7 +1991,7 @@ async function connectAutosave() {
     setAutosaveStatus("подключено: " + autosaveHandle.name);
     const saved = await writeAutosave(true);
     if (!saved) throw new Error("не получено разрешение на запись");
-    toast("Автосохранение подключено — база сразу записывается в " + autosaveHandle.name + " после каждого изменения");
+    toast("Изменения данных будут записываться в " + autosaveHandle.name + " автоматически");
     renderAll();
   } catch (e) {
     if (e.name !== "AbortError") toast("Не удалось подключить автосохранение: " + e.message, true);
@@ -2042,6 +2082,7 @@ function importDBFile(file) {
           if (typeof DESKTOP_API.importJson !== "function") throw new Error("эта версия приложения не поддерживает полную JSON-копию");
           const restored = await DESKTOP_API.importJson(String(reader.result));
           if (!applyLoadedDatabase(restored.snapshot)) throw new Error("версия данных не поддерживается");
+          desktopDataRevision = restored.summary.dataRevision;
           if (DESKTOP_STATE) DESKTOP_STATE.summary = restored.summary;
           if (typeof refreshViewerPublicationAccess === "function") await refreshViewerPublicationAccess();
           renderAll();
