@@ -4,7 +4,7 @@ const preparedReportKeys = new Map();
 const preparedSpecializationYears = new Map();
 let specializationYearTask = null;
 const desktopReportYearTasks = new Map();
-let reportPreparationTimer = null;
+const desktopReportCacheMisses = new Map();
 let reportPreparationStatusOwner = null;
 
 function reportPreparationMessage(progress, year) {
@@ -32,30 +32,32 @@ function setReportPreparationStatus(task, progress) {
   }
 }
 
-function prepareDesktopReportYear(month, onProgress) {
+function prepareDesktopReportYear(month, onProgress, { cacheOnly = false } = {}) {
   const year = month.slice(0, 4), revision = metricsCalculationRevision;
   const ready = readySpecializationYear(year);
   if (ready) return Promise.resolve(ready);
   const existing = desktopReportYearTasks.get(year);
-  if (existing?.revision === revision) {
+  if (existing?.revision === revision && (cacheOnly || !existing.cacheOnly)) {
     if (onProgress) { existing.listeners.add(onProgress); if (existing.progress) onProgress(existing.progress); }
     return existing.promise;
   }
+  if (cacheOnly && desktopReportCacheMisses.get(year) === revision) return Promise.resolve(null);
   existing?.finish({});
-  const task = { year, revision, operationId: crypto.randomUUID(), listeners: new Set(onProgress ? [onProgress] : []) };
+  const task = { year, revision, cacheOnly, operationId: crypto.randomUUID(), listeners: new Set(onProgress ? [onProgress] : []) };
   desktopReportYearTasks.set(year, task);
   task.promise = new Promise(resolve => {
     let settled = false, unsubscribe;
-    task.finish = ({ prepared, error, fromCache }) => {
+    task.finish = ({ prepared, error, fromCache }, completed = false) => {
       if (settled) return;
       settled = true;
       unsubscribe?.();
       if (desktopReportYearTasks.get(year) === task) desktopReportYearTasks.delete(year);
-      setReportPreparationStatus(task, null);
-      if (!prepared) DESKTOP_API.cancelBackgroundOperation?.(task.operationId)?.catch(() => {});
+      if (!cacheOnly) setReportPreparationStatus(task, null);
+      if (!completed) DESKTOP_API.cancelBackgroundOperation?.(task.operationId)?.catch(() => {});
       if (error && error.name !== "AbortError" && error.name !== "ReportDataChangedError") console.warn("Report preparation:", error);
       if (!prepared || revision !== metricsCalculationRevision) return resolve(null);
       hydratePreparedReportYear(prepared);
+      desktopReportCacheMisses.delete(year);
       preparedSpecializationYears.set(year, { revision, prepared, fromCache });
       const selectedMonth = UI.tab === "doctor" ? UI.docMonth : UI.tab === "department" ? UI.departmentMonth
         : UI.tab === "dept" ? UI.deptMonth : monthKeysSorted().at(-1);
@@ -73,23 +75,29 @@ function prepareDesktopReportYear(month, onProgress) {
       setReportPreparationStatus(task, value);
       for (const listener of task.listeners) listener(value);
     };
-    progress({ stage: "load", completed: 0, total: 1, year });
-    unsubscribe = DESKTOP_API.onBackgroundProgress?.(value => {
-      if (value.operationId === task.operationId) progress(value);
-    });
+    if (!cacheOnly) {
+      progress({ stage: "load", completed: 0, total: 1, year });
+      unsubscribe = DESKTOP_API.onBackgroundProgress?.(value => {
+        if (value.operationId === task.operationId) progress(value);
+      });
+    }
     (async () => {
       // Allow normalization/settings saves to enter the serial database writer first.
       await new Promise(resolve => setTimeout(resolve, 0));
       if (typeof desktopWriterPromise !== "undefined" && desktopWriterPromise) await desktopWriterPromise;
       if (settled || revision !== metricsCalculationRevision) return task.finish({});
       const requestedRevision = desktopDataRevision;
-      const result = await DESKTOP_API.prepareReportYear({ year, operationId: task.operationId });
+      const request = { year, operationId: task.operationId };
+      if (cacheOnly) request.cacheOnly = true;
+      const result = await DESKTOP_API.prepareReportYear(request);
       if (result.dataRevision > desktopDataRevision && desktopWriterPromise) await desktopWriterPromise;
       // Notes can advance the database revision without changing the report inputs.
-      if (!Number.isInteger(result.dataRevision) || result.dataRevision < requestedRevision || result.dataRevision > desktopDataRevision) {
-        return task.finish({});
+      if (settled || revision !== metricsCalculationRevision || !Number.isInteger(result.dataRevision)
+          || result.dataRevision < requestedRevision || result.dataRevision > desktopDataRevision) {
+        return task.finish({}, true);
       }
-      task.finish(result);
+      if (cacheOnly && !result.prepared) desktopReportCacheMisses.set(year, revision);
+      task.finish(result, true);
     })().catch(error => task.finish({ error }));
   });
   return task.promise;
@@ -105,16 +113,6 @@ async function prepareAllReports(onProgress) {
     if (!prepared && (DESKTOP_API?.prepareReportYear || typeof Worker === "function")) return false;
   }
   return revision === metricsCalculationRevision;
-}
-
-function scheduleReportPreparation() {
-  cancelSpecializationPreparation();
-  if (reportPreparationTimer) clearTimeout(reportPreparationTimer);
-  if (!DESKTOP_API?.prepareReportYear || typeof fileImportInProgress !== "undefined" && fileImportInProgress || UI.reportEager) return;
-  reportPreparationTimer = setTimeout(() => {
-    reportPreparationTimer = null;
-    prepareAllReports().catch(error => console.warn("Report preparation:", error));
-  }, 600);
 }
 
 function cancelReportPreparation() {
@@ -182,7 +180,10 @@ onmessage = event => {
 async function sendReportWorkerData(worker, ids, command, isCurrent) {
   await new Promise(resolve => requestAnimationFrame(resolve));
   if (!isCurrent()) return;
-  const snapshot = reportWorkerSnapshot(DB, ids);
+  const source = command.type === "calculate"
+    ? { ...DB, months: Object.fromEntries(Object.entries(DB.months).filter(([key]) => key <= command.job.month)) }
+    : DB;
+  const snapshot = reportWorkerSnapshot(source, ids);
   worker.postMessage({ type: "start", snapshot: { ...snapshot, months: {} } });
   // Copy months separately so structured cloning can yield between large messages.
   for (const [key, month] of Object.entries(snapshot.months)) {
@@ -257,13 +258,16 @@ function drawPreparedSpecialization(draw, prepared) {
   finally { specializationCalculations = previousCalculations; preparedMetricsForRender = previousMetrics; }
 }
 
+function drawPreparedReportYear(tab, draw, month, prepared, started) {
+  const drawAt = performance.now();
+  const result = drawPreparedSpecialization(draw, prepared);
+  UI.reportTiming = { tab, backgroundMs: started == null ? 0 : drawAt - started, renderMs: performance.now() - drawAt, worker: Boolean(prepared),
+    persisted: preparedSpecializationYears.get(month.slice(0, 4))?.fromCache === true };
+  return result;
+}
+
 function renderPreparedSpecialization(draw, tab = "dept") {
-  if (viewerReportDoctorScope) return draw();
   const body = document.getElementById(tab === "doctor" ? "doctorBody" : tab === "department" ? "departmentBody" : "deptBody");
-  if (typeof fileImportInProgress !== "undefined" && fileImportInProgress && !UI.reportEager) {
-    body.innerHTML = '<div class="card" role="status">Обрабатываются загруженные файлы. Отчёт откроется после завершения подготовки.</div>';
-    return false;
-  }
   const eager = UI.reportEager || typeof Worker !== "function";
   const monthField = tab === "doctor" ? "docMonth" : tab === "department" ? "departmentMonth" : "deptMonth";
   const month = eager
@@ -271,39 +275,44 @@ function renderPreparedSpecialization(draw, tab = "dept") {
     : reportCalculationJob(tab)?.month;
   if (!month) return draw();
   const ready = readySpecializationYear(month.slice(0, 4));
-  if (ready || eager) {
-    const started = performance.now();
-    const result = drawPreparedSpecialization(draw, ready);
-    UI.reportTiming = { tab, backgroundMs: 0, renderMs: performance.now() - started, worker: Boolean(ready),
-      persisted: preparedSpecializationYears.get(month.slice(0, 4))?.fromCache === true };
-    return result;
-  }
+  if (ready || eager) return drawPreparedReportYear(tab, draw, month, ready);
   body.innerHTML = '<div class="card" role="status">Подготавливаются готовые отчёты…</div>';
   const number = reportTaskNumber, revision = metricsCalculationRevision, started = performance.now();
   return prepareSpecializationYear(month).then(prepared => {
     if (number !== reportTaskNumber) return false;
     if (revision !== metricsCalculationRevision) return renderPreparedReport(tab, draw);
-    const drawAt = performance.now();
-    drawPreparedSpecialization(draw, prepared);
-    UI.reportTiming = { tab, backgroundMs: drawAt - started, renderMs: performance.now() - drawAt, worker: Boolean(prepared),
-      persisted: preparedSpecializationYears.get(month.slice(0, 4))?.fromCache === true };
+    drawPreparedReportYear(tab, draw, month, prepared, started);
     return true;
   });
 }
 
 function renderPreparedReport(tab, draw) {
   cancelReportPreparation();
-  if (!UI.reportEager) document.getElementById(tab === "doctor" ? "doctorBody" : tab === "department" ? "departmentBody" : "deptBody")?.removeAttribute?.("data-report-export");
-  if (tab === "dept" || typeof DESKTOP_API !== "undefined" && DESKTOP_API?.prepareReportYear) return renderPreparedSpecialization(draw, tab);
-  if (UI.reportEager || typeof Worker !== "function") return draw();
+  const body = document.getElementById(tab === "doctor" ? "doctorBody" : tab === "department" ? "departmentBody" : "deptBody");
+  if (!UI.reportEager) body?.removeAttribute?.("data-report-export");
+  const desktop = typeof DESKTOP_API !== "undefined" && Boolean(DESKTOP_API?.prepareReportYear);
+  if ((desktop || tab === "dept") && viewerReportDoctorScope) return draw();
+  if ((desktop || tab === "dept") && !UI.reportEager && typeof fileImportInProgress !== "undefined" && fileImportInProgress) {
+    body.innerHTML = '<div class="card" role="status">Обрабатываются загруженные файлы. Отчёт откроется после завершения подготовки.</div>';
+    return false;
+  }
+  const eager = UI.reportEager || typeof Worker !== "function";
+  if (desktop ? eager : tab === "dept") return renderPreparedSpecialization(draw, tab);
+  if (eager) return draw();
   const job = reportCalculationJob(tab);
   if (!job) return draw();
+  const readyYear = desktop && readySpecializationYear(job.month.slice(0, 4));
+  if (readyYear) return drawPreparedReportYear(tab, draw, job.month, readyYear);
   const key = JSON.stringify([metricsCalculationRevision, job]);
   const cached = preparedReportKeys.get(key);
   const caches = { metrics: _mcCache, kbSummary: _kbSummaryCache, adminBase: _adminBaseCache, department: _deptCache,
     specializationBase: _specializationBaseCache };
-  if (cached && cached.every(([name, keys]) => keys.every(key => caches[name].has(key)))) return draw();
-  const body = document.getElementById(tab === "doctor" ? "doctorBody" : tab === "department" ? "departmentBody" : "deptBody");
+  if (cached && cached.every(([name, keys]) => keys.every(key => caches[name].has(key)))) {
+    const drawAt = performance.now();
+    const result = draw();
+    UI.reportTiming = { tab, backgroundMs: 0, renderMs: performance.now() - drawAt, worker: true };
+    return result;
+  }
   body.innerHTML = '<div class="card" role="status">Подготавливается отчёт…</div>';
   const number = reportTaskNumber, revision = metricsCalculationRevision;
   const ids = tab === "doctor" ? [job.doctorId] : Object.keys(DB.doctors);
@@ -312,11 +321,17 @@ function renderPreparedReport(tab, draw) {
   return new Promise((resolve, reject) => {
     const started = performance.now();
     reportTask = { worker, resolve };
+    const isCurrent = () => number === reportTaskNumber && reportTask?.worker === worker;
     const finish = message => {
+      if (!isCurrent()) return;
       worker.terminate();
-      if (number !== reportTaskNumber) return resolve(false);
       reportTask = null;
       if (revision !== metricsCalculationRevision) { resolve(false); renderPreparedReport(tab, draw); return; }
+      if (message.preparedYear) {
+        try { drawPreparedReportYear(tab, draw, job.month, message.preparedYear, started); resolve(true); }
+        catch (error) { reject(error); }
+        return;
+      }
       if (message.prepared) {
         adoptReportCalculations(message.prepared);
         preparedReportKeys.set(key, Object.entries(message.prepared).map(([name, entries]) => [name, entries.map(([key]) => key)]));
@@ -330,8 +345,11 @@ function renderPreparedReport(tab, draw) {
     };
     worker.onmessage = event => finish(event.data);
     worker.onerror = event => { event.preventDefault(); finish({ error: event.message }); };
-    sendReportWorkerData(worker, ids, { type: "calculate", job }, () => number === reportTaskNumber)
-      .catch(error => { if (number === reportTaskNumber) finish({ error: error.message }); });
+    if (desktop) prepareDesktopReportYear(job.month, null, { cacheOnly: true }).then(preparedYear => {
+      if (preparedYear) finish({ preparedYear });
+    });
+    sendReportWorkerData(worker, ids, { type: "calculate", job }, isCurrent)
+      .catch(error => finish({ error: error.message }));
   });
 }
 

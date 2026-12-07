@@ -51,6 +51,9 @@ function databaseFixture(t) {
 test("one background preparation persists all report types and reopens them without recalculation", async t => {
   const { database, databasePath, snapshot } = databaseFixture(t);
   const queue = new BackgroundTaskQueue(); t.after(() => queue.close());
+  const cacheMiss = await queue.run("report-year", { databasePath, year: "2026", cacheOnly: true });
+  assert.ok(cacheMiss.prepared === null, "cache-only lookup must skip missing years");
+  assert.equal(database.db.prepare("SELECT count(*) AS n FROM report_calculations").get().n, 0);
   const progress = [], start = performance.now();
   const first = await queue.run("report-year", { databasePath, year: "2026" }, { onProgress: value => progress.push(value) });
   const coldMs = performance.now() - start;
@@ -60,7 +63,7 @@ test("one background preparation persists all report types and reopens them with
   assert.equal(progress.at(-1).stage, "ready");
   assert.ok(database.db.prepare("SELECT length(payload) AS bytes FROM report_calculations WHERE year='2026'").get().bytes > 0);
   const warmProgress = [], warmAt = performance.now();
-  const reopened = await queue.run("report-year", { databasePath, year: "2026" }, { onProgress: value => warmProgress.push(value) });
+  const reopened = await queue.run("report-year", { databasePath, year: "2026", cacheOnly: true }, { onProgress: value => warmProgress.push(value) });
   const warmMs = performance.now() - warmAt;
   assert.equal(reopened.fromCache, true);
   assert.ok(warmProgress.every(value => value.stage !== "calculate" && value.stage !== "save"));
@@ -164,4 +167,55 @@ test("desktop report switches share one prepared year and discard replies from a
   reply(structuredClone({ ...ready, dataRevision: database.summary().dataRevision }));
   assert.equal(await pending, null);
   assert.equal(vm.runInContext("readySpecializationYear('2026')", c), null);
+});
+
+test("a cold desktop profile opens from one doctor while the yearly cache lookup is pending", async () => {
+  const snapshot = fixture(), controls = new Map(), requests = [], workers = [];
+  snapshot.months["2026-04"] = structuredClone(snapshot.months["2026-03"]);
+  let answerCache, requestCache, bannerShown = false;
+  const cacheRequested = new Promise(resolve => { requestCache = resolve; });
+  const c = context(snapshot, {
+    prepareReportYear: request => {
+      requests.push(request);
+      return new Promise(resolve => { answerCache = resolve; requestCache(); });
+    },
+  });
+  class ReportWorker {
+    constructor() { workers.push(this); this.messages = []; }
+    postMessage(message) {
+      this.messages.push(message);
+      if (message.type !== "calculate") return;
+      const inputs = this.messages.slice(1, -1).map(({ key, month }) => [key, month]);
+      const worker = context({ ...this.messages[0].snapshot, months: Object.fromEntries(inputs) });
+      worker.job = message.job;
+      this.onmessage({ data: { prepared: structuredClone(vm.runInContext("prepareReportCalculations(job)", worker)) } });
+    }
+    terminate() {}
+  }
+  Object.assign(c, {
+    UI: { tab: "doctor", docId: "d0", docMonth: "2026-03" }, sortDoctorIdsAlphabetically: ids => ids,
+    crypto: require("node:crypto").webcrypto, performance, setTimeout, clearTimeout, Blob, Worker: ReportWorker,
+    URL: { createObjectURL: () => "blob:test", revokeObjectURL() {} }, requestAnimationFrame: callback => callback(),
+    document: { getElementById: id => {
+      if (!controls.has(id)) controls.set(id, { innerHTML: "", textContent: "source", removeAttribute() {},
+        classList: { add() {}, remove() { if (id === "reportPreparationStatus") bannerShown = true; } } });
+      return controls.get(id);
+    } },
+  });
+  vm.runInContext(fs.readFileSync(path.join(root, "build/report-performance.js"), "utf8"), c);
+  const opening = vm.runInContext("renderPreparedReport('doctor',()=>globalThis.openedSales=computeMetrics(UI.docId,UI.docMonth).econ.sales)", c);
+  assert.equal(bannerShown, false, "opening a profile does not show the yearly preparation banner");
+  assert.equal(workers.length, 1, "the selected report begins without waiting for the year");
+  await cacheRequested;
+  assert.equal(requests[0].cacheOnly, true);
+  assert.equal(await opening, true);
+  assert.equal(c.openedSales, 1000);
+  const sentMonths = workers[0].messages.filter(message => message.type === "month");
+  assert.ok(sentMonths.every(message => Object.keys(message.month.kb).every(id => id === "d0")));
+  assert.deepEqual(sentMonths.map(message => message.key), ["2025-01", "2025-12", "2026-01", "2026-03"]);
+  answerCache({ prepared: null, dataRevision: 0 });
+  await vm.runInContext("desktopReportYearTasks.get('2026').promise", c);
+  await vm.runInContext("renderPreparedReport('doctor',()=>computeMetrics(UI.docId,UI.docMonth))", c);
+  assert.equal(workers.length, 1);
+  assert.equal(requests.length, 1);
 });

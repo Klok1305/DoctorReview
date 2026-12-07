@@ -7734,11 +7734,6 @@ async function initApp() {
     });
   }
   switchTab("data");
-  if (DESKTOP_API) {
-    setTimeout(() => {
-      if (!fileImportInProgress) prepareAllReports().catch(error => console.warn("Report preparation:", error));
-    }, 0);
-  }
 }
 
 document.addEventListener("toggle", event => {

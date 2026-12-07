@@ -1694,7 +1694,7 @@ function saveLocal(request = null) {
   } else if (typeof clearMetricsCache === "function") {
     clearMetricsCache();
   }
-  if (typeof scheduleReportPreparation === "function" && previousCalculationRevision !== metricsCalculationRevision) scheduleReportPreparation();
+  if (typeof cancelSpecializationPreparation === "function" && previousCalculationRevision !== metricsCalculationRevision) cancelSpecializationPreparation();
   const notesOnly = options?.dynamicNotes === true && Object.keys(options).length === 1;
   if (!DESKTOP_API && notesOnly && browserSnapshotId !== undefined) return Promise.resolve(saveBrowserNotes());
   if (rendererImportMutation && importRecords == null && !(notesOnly && DESKTOP_API?.saveDatabaseMutation)) {

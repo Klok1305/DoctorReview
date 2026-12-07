@@ -2894,7 +2894,7 @@ test("saving the desktop session waits for the comment write without resaving re
   } });
   const button = { textContent: "Сохранить изменения", disabled: false };
   context.document.getElementById = id => id === "btnSaveSession" ? button : null;
-  context.scheduleReportPreparation = () => preparations.push(true);
+  context.cancelSpecializationPreparation = () => preparations.push(true);
   context.console = { ...console, error() {} };
   const ui = fs.readFileSync(path.join(build, "app-ui.js"), "utf8");
   vm.runInContext(ui.slice(ui.indexOf("async function saveSessionState"), ui.indexOf("function renderData")), context);

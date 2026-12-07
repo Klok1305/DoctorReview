@@ -69,7 +69,7 @@ class ReportCalculationStore {
   }
 }
 
-function preparePersistedReportYear({ databasePath, year }, onProgress = () => {}) {
+function preparePersistedReportYear({ databasePath, year, cacheOnly = false }, onProgress = () => {}) {
   year = String(year);
   if (!/^\d{4}$/.test(year)) throw new Error("Некорректный год отчётов");
   const database = new DatabaseService(databasePath);
@@ -83,7 +83,7 @@ function preparePersistedReportYear({ databasePath, year }, onProgress = () => {
       sourceKey = store.sourceKey(year);
       onProgress({ stage: "load", completed: 0, total: 1, year });
       prepared = store.read(year, sourceKey);
-      if (!prepared) {
+      if (!prepared && !cacheOnly) {
         const keys = database.db.prepare("SELECT month_key FROM months WHERE month_key <= ? ORDER BY month_key")
           .all(`${year}-12`).map(row => row.month_key);
         snapshot = database.loadSnapshotSelection({ monthKeys: keys });
@@ -91,6 +91,7 @@ function preparePersistedReportYear({ databasePath, year }, onProgress = () => {
       database.db.exec("COMMIT");
     } catch (error) { database.db.exec("ROLLBACK"); throw error; }
     const fromCache = Boolean(prepared);
+    if (!prepared && cacheOnly) return { prepared: null, fromCache, dataRevision: database.summary().dataRevision };
     if (!prepared) {
       const context = vm.createContext({ window: {}, localStorage: { getItem() { return null; }, setItem() {} }, Intl, console });
       vm.runInContext(source, context);

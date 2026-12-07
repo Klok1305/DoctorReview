@@ -852,9 +852,14 @@ function createWindow() {
               if (!UI.reportTiming?.worker) throw Error('Report calculations did not use background preparation');
               const reportWorkerTiming = { ...UI.reportTiming };
               const coldReportTiming = { ...UI.reportTiming };
+              if (readySpecializationYear('2026') || !document.getElementById('reportPreparationStatus').classList.contains('hidden')) {
+                throw Error('Opening one doctor started the yearly report preparation');
+              }
               await smokeRenderPreparedReport('doctor', renderDoctorNow);
               const warmReportTiming = { ...UI.reportTiming };
+              await prepareSpecializationYear('2026-02');
               preparedSpecializationYears.clear();
+              await prepareDesktopReportYear('2026-02', null, { cacheOnly: true });
               await smokeRenderPreparedReport('doctor', renderDoctorNow);
               const restoredReportTiming = { ...UI.reportTiming };
               const persistedReportPreparationValid = warmReportTiming.backgroundMs === 0
@@ -1930,7 +1935,9 @@ function registerIpc() {
     const input = ensureObject(payload, "подготовка отчётов");
     if (!/^\d{4}$/.test(String(input.year))) throw new Error("Некорректный год отчётов");
     await databaseWrites.idle();
-    return runPublicationTask(event, input.operationId, "report-year", { databasePath: database.databasePath, year: String(input.year) });
+    return runPublicationTask(event, input.operationId, "report-year", {
+      databasePath: database.databasePath, year: String(input.year), cacheOnly: input.cacheOnly === true,
+    });
   });
   ipcMain.handle("comments:list", (_event, payload) => {
     localAdminActor();
