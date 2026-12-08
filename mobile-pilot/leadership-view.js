@@ -18,7 +18,7 @@ const leadershipView = (() => {
     select.disabled = !entries.length;
   }
 
-  function render(container, entry) {
+  function render(container, entry, entries = []) {
     const append = (tag, text, parent = container) => {
       const element = document.createElement(tag);
       element.textContent = text;
@@ -31,15 +31,57 @@ const leadershipView = (() => {
       return;
     }
     append("h2", entry.title);
-    append("p", entry.summary);
-    if (entry.themes.length) {
-      append("h3", "Темы из предыдущих заключений");
-      const list = append("ul", "");
-      for (const { label, count } of entry.themes) append("li", `${label} · ${count}`, list);
-    }
-    if (entry.comment) {
-      append("h3", "Комментарий");
-      append("p", entry.comment).className = "leadership-comment";
+    const renderNote = (conclusion, parent) => {
+      if (conclusion.physicianNotes) {
+        for (const { title, text, comment } of conclusion.physicianNotes) {
+          const note = append("section", "", parent);
+          if (conclusion.physicianNotes.length > 1) append("h4", title, note);
+          const fields = append("div", "", note);
+          fields.className = "leadership-note-fields";
+          for (const [label, value, empty] of [
+            ["Текст комментария к отчёту", text, "Комментарий в отчёте ещё не сохранён"],
+            ["Дополнение для главврача", comment, "—"],
+          ]) {
+            const field = append("div", "", fields);
+            append("strong", label, field);
+            append("p", value || empty, field).className = "leadership-comment";
+          }
+        }
+      } else if (conclusion.comment) {
+        append("h3", "Дополнение для главврача", parent);
+        append("p", conclusion.comment, parent).className = "leadership-comment";
+      }
+      if (conclusion.summary) append("p", conclusion.summary, parent).className = "leadership-comment";
+      if (conclusion.themes?.length) {
+        append("h3", "Темы из предыдущих заключений", parent);
+        const list = append("ul", "", parent);
+        for (const { label, count } of conclusion.themes) append("li", `${label} · ${count}`, list);
+      }
+    };
+    renderNote(entry, container);
+    if (!entry.doctorIds?.length) return;
+    const doctorIds = new Set(entry.doctorIds);
+    const doctors = entries.filter(item => item.scopeType === "doctor" && doctorIds.has(item.scopeId));
+    const renderDoctor = (doctor, parent, heading) => {
+      const card = append("article", "", parent);
+      card.className = "leadership-doctor";
+      append(heading, doctor.title, card);
+      renderNote(doctor, card);
+    };
+    if (entry.scopeType === "department") {
+      const groups = new Map();
+      for (const doctor of doctors) {
+        const name = doctor.specialization || "Без специализации";
+        if (!groups.has(name)) groups.set(name, []);
+        groups.get(name).push(doctor);
+      }
+      for (const [name, members] of [...groups].sort(([first], [second]) => first.localeCompare(second, "ru"))) {
+        const group = append("section", "");
+        append("h3", name, group);
+        members.forEach(doctor => renderDoctor(doctor, group, "h4"));
+      }
+    } else {
+      doctors.forEach(doctor => renderDoctor(doctor, container, "h3"));
     }
   }
 

@@ -598,7 +598,7 @@ function selectLeadershipConclusion() {
   const conclusion = state.leadership.entries.find(entry => leadershipView.scopeKey(entry) === scope.value);
   const card = document.createElement("section");
   card.className = "card viewer-leadership-conclusion";
-  leadershipView.render(card, conclusion);
+  leadershipView.render(card, conclusion, state.leadership.entries);
   document.getElementById("viewerReportBody").replaceChildren(card);
 }
 

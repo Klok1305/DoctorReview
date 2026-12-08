@@ -143,7 +143,7 @@ test("prepared periods stay current after notes and later imports, and stale or 
 
 test("a desktop page fetches saved calculations and only a manual action prepares the year", async t => {
   const { database, databasePath, snapshot } = databaseFixture(t);
-  const controls = new Map(), reads = [], preparations = [], draws = [], cancellations = [];
+  const controls = new Map(), reads = [], preparations = [], draws = [], cancellations = [], leadershipDraws = [];
   let releaseRead, startedRead, delay = false;
   const readStarted = new Promise(resolve => { startedRead = resolve; });
   const api = {
@@ -160,7 +160,9 @@ test("a desktop page fetches saved calculations and only a manual action prepare
   const c = context(snapshot, api);
   Object.assign(c, {
     UI: { tab: "doctor", docId: "d0", docMonth: "2026-03" }, sortDoctorIdsAlphabetically: ids => ids,
-    crypto: webcrypto, performance, setTimeout, clearTimeout, draws,
+    crypto: webcrypto, performance, setTimeout, clearTimeout, draws, leadershipDraws,
+    loadMobilePublicationComments: async months => Object.fromEntries(months.map(periodKey =>
+      [periodKey, database.listComments({ periodKey })])),
     Option: function (label, value) { Object.assign(this, { label, value }); },
     Worker: function () { throw Error("No calculation worker should start while opening a prepared report"); },
     document: { getElementById: id => {
@@ -170,12 +172,18 @@ test("a desktop page fetches saved calculations and only a manual action prepare
     } },
   });
   c.revision = database.summary().dataRevision;
-  vm.runInContext("desktopDataRevision=revision;desktopSnapshotNeeded=false", c);
+  vm.runInContext(`
+    desktopDataRevision=revision;desktopSnapshotNeeded=false;
+    renderLeadershipCards = selected => leadershipDraws.push(selected);
+  `, c);
   const open = "renderPreparedReport('doctor',()=>draws.push(computeMetrics(UI.docId,UI.docMonth).econ.sales))";
   assert.equal(await vm.runInContext(open, c), false);
   assert.match(controls.get("doctorBody").innerHTML, /Отчёт ещё не подготовлен/);
+  const unpreparedReadCount = reads.length;
   await vm.runInContext("renderLeadership()", c);
-  assert.match(controls.get("leadershipCalculationStatus").textContent, /подготовьте отчёты/);
+  assert.equal(controls.get("leadershipStatus").textContent, "");
+  assert.deepEqual(plain(leadershipDraws[0].doctorIds).sort(), ["d0", "d1"]);
+  assert.equal(reads.length, unpreparedReadCount, "leadership comments open without prepared calculations");
   assert.equal(preparations.length, 0);
   assert.equal(await vm.runInContext("prepareAllReports()", c), true);
   assert.deepEqual(preparations, ["2026", "2025"]);
@@ -201,16 +209,16 @@ test("a desktop page fetches saved calculations and only a manual action prepare
   assert.deepEqual(draws, [1000, 1000, 1000]);
 
   vm.runInContext("computeMetrics = () => { throw Error('Unexpected recomputation'); };", c);
+  const preparedReadCount = reads.length;
   await vm.runInContext("renderLeadership()", c);
-  assert.equal(controls.get("leadershipCalculationStatus").textContent, "");
-  assert.match(controls.get("leadershipSummary").textContent, /Собственная выручка — 3\s000 ₽/u);
-  assert.deepEqual(plain(reads.at(-1)), { month: "2026-03", previousMonth: "2026-02", doctorIds: ["d0", "d1"],
-    groups: [], activityKeys: [], primaryDoctorId: null });
-  assert.equal(await vm.runInContext("saveLeadershipComment(leadershipSelection, 'Синтетический вывод руководителя')", c), true);
+  assert.equal(reads.length, preparedReadCount);
+  assert.equal(await vm.runInContext(`
+    saveLeadershipFields([[leadershipNoteKeys(leadershipDraws.at(-1)).commentKey, 'Синтетический вывод руководителя']])
+  `, c), true);
   assert.equal(database.loadSnapshot().dynamicNotes['["leadership","2026-03","department","A"]'], "Синтетический вывод руководителя");
   await vm.runInContext("renderLeadership()", c);
-  assert.equal(controls.get("leadershipCalculationStatus").textContent, "");
-  assert.equal(controls.get("leadershipComment").value, "Синтетический вывод руководителя");
+  assert.equal(vm.runInContext("leadershipNoteValues(leadershipNoteKeys(leadershipDraws.at(-1))).comment", c),
+    "Синтетический вывод руководителя");
   assert.deepEqual(preparations, ["2026", "2025"]);
 });
 

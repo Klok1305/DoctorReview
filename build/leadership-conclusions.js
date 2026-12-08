@@ -1,322 +1,322 @@
 "use strict";
 
 const LEADERSHIP_COMMENT_LIMIT = 10000;
-const LEADERSHIP_THEMES = [
-  { label: "Связь выручки с визитами и средним чеком", pattern: /(?:выручк|экономик)/u, context: /(?:визит|посещен|средн[а-я]* чек)/u },
-  { label: "Возвращаемость и повторная запись", pattern: /(?:возвращаем|повторн[а-я]* (?:визит|запис)|первичн[а-я]* пациент)/u },
-  { label: "Загрузка расписания и свободные окна", pattern: /(?:загрузк[а-я]* расписан|свободн[а-я]* ок(?:но|на|он)|(?:^|[^а-я])просто(?:и|й|ев|ями?)|загрузк[а-я]* прием)/u },
-  { label: "Клиентская база и удержание", pattern: /(?:клиентск[а-я]* баз|удержани|активн[а-я]* пациент|потерянн[а-я]* пациент|реактивац)/u },
-  { label: "Направления между специалистами", pattern: /(?:перенаправлен|междисциплинар|выполнен[а-я]* назначен|конверси[а-я]* назначен)/u },
-  { label: "Репутация и обратная связь", pattern: /(?:отзыв|репутаци|рейтинг|\bnps\b)/u },
+const LEADERSHIP_REFERRAL_TOPIC = /перенаправлен|междисциплинар|направлен[а-я]* (?:между специалист|к (?:друг[а-я]* )?(?:врач|специалист))|конверси[а-я]* назначен|назначен[а-я]* (?:до запис|до выполнен)|выполнен[а-я]* назначен/u;
+const LEADERSHIP_REFERRAL_DIRECTIONS = [
+  ["стало лучше", /стало лучше|улучш[а-я]*|чаще|вырос[а-я]*|увеличил[а-я]*|стало больше/u],
+  ["стало хуже", /стало хуже|ухудш[а-я]*|реже|снизил[а-я]*|упал[а-я]*|стало меньше/u],
+  ["без изменений", /без изменен[а-я]*|не изменил[а-я]*|на прежнем уровне|остал[а-я]* прежн[а-я]*/u],
 ];
 
-function leadershipDoctorAvailable(id, periodKey) {
-  return Boolean(DB.doctors[id]) && DB.doctors[id].dismissed !== true
-    && (!viewerReportDoctorScope || viewerReportDoctorScope.has(id)) && doctorHasDashboardData(id, periodKey);
-}
-
-function leadershipDoctorIds(periodKey, scopeType, scopeId) {
-  if (scopeType === "doctor") return leadershipDoctorAvailable(scopeId, periodKey) ? [scopeId] : [];
-  const ids = Object.keys(DB.months[periodKey]?.vyrabotka || {}).filter(id => leadershipDoctorAvailable(id, periodKey));
-  if (scopeType === "department") return ids.filter(id => resolvedDepartmentName(id) === scopeId);
-  if (scopeType === "specialization") return ids.filter(id => resolvedSpecializationName(id) === scopeId);
-  return [];
-}
-
-function leadershipConclusionSelections(periodKey) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey) || !DB.months[periodKey]) return [];
-  const doctors = doctorsInMonth(periodKey).filter(id => leadershipDoctorAvailable(id, periodKey));
-  const namedScopes = (scopeType, getName) => [...new Set(doctors.map(getName).filter(Boolean))]
-    .sort((a, b) => a.localeCompare(b, "ru"))
-    .map(scopeId => ({ periodKey, scopeType, scopeId, title: scopeId }));
+function leadershipConclusionSelections(periodKey, allowedDoctors = null) {
+  const doctors = doctorsInMonth(periodKey).filter(id => DB.doctors[id] && DB.doctors[id].dismissed !== true
+    && (!allowedDoctors || allowedDoctors.has(id)));
+  const namedScopes = (scopeType, nameForDoctor) => {
+    const groups = new Map();
+    for (const id of doctors) {
+      const name = nameForDoctor(id);
+      if (!name) continue;
+      if (!groups.has(name)) groups.set(name, []);
+      groups.get(name).push(id);
+    }
+    return [...groups].sort(([first], [second]) => first.localeCompare(second, "ru"))
+      .map(([scopeId, doctorIds]) => ({ periodKey, scopeType, scopeId, title: scopeId, doctorIds }));
+  };
   return [
     ...namedScopes("department", resolvedDepartmentName),
     ...namedScopes("specialization", resolvedSpecializationName),
-    ...doctors.map(scopeId => ({ periodKey, scopeType: "doctor", scopeId, title: doctorName(scopeId) })),
+    ...doctors.map(scopeId => ({
+      periodKey, scopeType: "doctor", scopeId, title: doctorName(scopeId),
+      specialization: resolvedSpecializationName(scopeId) || "",
+    })),
   ];
 }
 
-function leadershipCommentKey({ periodKey, scopeType, scopeId }) {
-  return JSON.stringify(["leadership", periodKey, scopeType, scopeId]);
+function leadershipNoteKeys({ periodKey, scopeType, scopeId }, blockKey = "") {
+  const parts = ["leadership", periodKey, scopeType, scopeId];
+  if (blockKey) parts.push("block", blockKey);
+  return { commentKey: JSON.stringify(parts), copyKey: JSON.stringify([...parts, "copy"]) };
 }
 
 function leadershipNoteText(value) {
-  if (typeof value === "string") return value.trim();
-  return value?.format === "rich-v1" && typeof value.text === "string" ? value.text.trim() : "";
+  return typeof value === "string" ? value.replace(/\r\n?/g, "\n") : "";
 }
 
-function leadershipNotesByDoctor() {
-  const byDoctor = new Map();
-  for (const [key, value] of Object.entries(DB.dynamicNotes || {})) {
-    const match = /^doctor\|(\d{4}-(?:0[1-9]|1[0-2]))\|(.+)$/.exec(key);
-    if (!match) continue;
-    const [, periodKey, doctorId] = match;
-    if (!leadershipDoctorAvailable(doctorId, periodKey)) continue;
-    const text = leadershipNoteText(value).normalize("NFKC").toLocaleLowerCase("ru").replace(/ё/g, "е").replace(/\s+/g, " ");
-    if (!text) continue;
-    if (!byDoctor.has(doctorId)) byDoctor.set(doctorId, []);
-    byDoctor.get(doctorId).push({ periodKey, text });
-  }
-  return byDoctor;
+function leadershipPhysicianNotes(selection, commentsByPeriod) {
+  const { periodKey, scopeId } = selection;
+  const narrative = DB.dynamicNotes?.[`doctor|${periodKey}|${scopeId}`];
+  const narrativeText = reportNarrativeText(narrative);
+  const comments = mobilePublicationComments(commentsByPeriod[periodKey], scopeId, periodKey);
+  return [{ blockKey: "", title: "Выводы и комментарии", text: narrativeText }, ...comments]
+    .map(({ blockKey, title, text }) => ({
+      ...leadershipNoteKeys(selection, blockKey), blockKey, title, source: leadershipNoteText(text),
+    }));
 }
 
-function leadershipThemes(periodKey, doctorIds, notesByDoctor) {
-  const notes = new Set();
-  for (const doctorId of doctorIds) {
-    for (const note of notesByDoctor.get(doctorId) || []) {
-      if (note.periodKey <= periodKey) notes.add(note.text);
+function leadershipNoteValues({ copyKey, commentKey, source = "" }) {
+  const savedCopy = DB.dynamicNotes?.[copyKey];
+  return {
+    text: typeof savedCopy === "string" ? leadershipNoteText(savedCopy) : source,
+    comment: leadershipNoteText(DB.dynamicNotes?.[commentKey]),
+  };
+}
+
+function leadershipHistoryMonths(periodKey) {
+  return [periodKey, prevMonthKey(periodKey), prevMonthKey(periodKey, 2)];
+}
+
+function leadershipReferralTrend(selection, commentsByPeriod) {
+  const topicSentences = periodKey => leadershipPhysicianNotes({ ...selection, periodKey }, commentsByPeriod)
+    .flatMap(note => Object.values(leadershipNoteValues(note)))
+    .flatMap(text => text.split(/(?<=[.!?])\s+|\n+/u))
+    .map(sentence => ({ text: sentence.trim(), normalized: sentence.toLocaleLowerCase("ru").replace(/ё/g, "е") }))
+    .filter(({ normalized }) => LEADERSHIP_REFERRAL_TOPIC.test(normalized));
+  const [periodKey, ...previousMonths] = leadershipHistoryMonths(selection.periodKey);
+  const current = topicSentences(periodKey);
+  const previous = previousMonths.map(month => ({ month, sentences: topicSentences(month) }))
+    .find(({ sentences }) => sentences.length);
+  if (!current.length && !previous) return "";
+  const insufficient = "Перенаправления — недостаточно наблюдений для вывода.";
+  if (!current.length || !previous) return insufficient;
+
+  const earlierText = new Set(previous.sentences.map(({ normalized }) => normalized.trim()));
+  const directions = new Map();
+  for (const { text, normalized } of current) {
+    if (/(?:нужно|надо|планиру[а-я]*|рекоменд[а-я]*|цель|важно|(?:не|нет|не было|никаких) (?:стало (?:лучше|хуже)|улучш[а-я]*|ухудш[а-я]*|вырос[а-я]*|снизил[а-я]*))/u.test(normalized)) continue;
+    if (/(?:невыполнен|отказ|срыв|ошиб|потер)/u.test(normalized)
+      && !/(?:стало лучше|стало хуже|улучш|ухудш|без изменен)/u.test(normalized)) continue;
+    for (const [direction, pattern] of LEADERSHIP_REFERRAL_DIRECTIONS) {
+      if (direction !== "без изменений" && earlierText.has(normalized.trim())) continue;
+      if (pattern.test(normalized) && !directions.has(direction)) directions.set(direction, text);
     }
   }
-  const fragments = [...notes].map(note => note.split(/[.!?;]+\s+/u));
-  return LEADERSHIP_THEMES.map(({ label, pattern, context }) => ({
-    label,
-    count: fragments.filter(parts => parts.some(part => pattern.test(part) && (!context || context.test(part)))).length,
-  })).filter(theme => theme.count >= 2).sort((a, b) => b.count - a.count).slice(0, 4);
-}
-
-function leadershipMetrics(doctorIds, periodKey, prepared) {
-  const rows = doctorIds.map(id => prepared === undefined
-    ? computeMetrics(id, periodKey)
-    : prepared?.metrics?.get(JSON.stringify([id, periodKey])));
-  if (!rows.length || rows.some(row => !row)) return null;
-  const sum = get => {
-    const values = rows.map(get);
-    return values.every(Number.isFinite) ? values.reduce((total, value) => total + value, 0) : null;
+  const excerpt = (month, sentence) => {
+    const text = sentence.text ?? sentence;
+    return `${monthLabel(month)} — «${text.length > 240 ? text.slice(0, 237) + "…" : text}».`;
   };
-  const sales = sum(row => row.econ?.sales);
-  const visits = sum(row => row.traffic?.visits);
-  const busy = sum(row => row.loyalty?.sched?.busyMin);
-  const capacity = sum(row => row.loyalty?.sched?.normaMin);
-  const ratingSum = sum(row => row.rep?.avgRating);
-  return {
-    sales,
-    visits,
-    visitCheck: sales != null && visits > 0 ? sales / visits : null,
-    load: rows.length === 1 ? rows[0].loyalty?.sched?.pct : busy != null && capacity > 0 ? busy / capacity * 100 : null,
-    rating: ratingSum == null ? null : ratingSum / rows.length,
-    reviews: sum(row => row.rep?.reviews),
-  };
-}
-
-function leadershipSummary(current, previous, profile, comparableRoster) {
-  const metrics = [
-    { key: "sales", label: "Собственная выручка", format: fmtMoney, goal: "revenue" },
-    { key: "visits", label: "Число визитов", format: fmtNum },
-    { key: "visitCheck", label: "Средний чек за визит", format: fmtMoney },
-    { key: "load", label: "Загрузка расписания", format: fmtPct, goal: "schedLoad", points: true },
-    { key: "rating", label: "Средний рейтинг площадок", format: value => fmtNum(value, 2), goal: "rating" },
-    { key: "reviews", label: "Новые отзывы", format: fmtNum, goal: "reviews" },
-  ];
-  const available = metrics.filter(({ key }) => Number.isFinite(current?.[key]));
-  if (!available.length) return "Для числового вывода пока недостаточно данных за выбранный период.";
-  const facts = available.map(({ key, label, format }) => `${label} — ${format(current[key])}.`);
-  const changes = available.flatMap(({ key, label, points }) => {
-    const reference = previous?.[key];
-    if (!Number.isFinite(reference) || (!points && reference <= 0)) return [];
-    const diff = current[key] - reference;
-    const delta = points ? diff : diff / reference * 100;
-    if (Math.abs(delta) < 0.1) return [];
-    return [{ label, amount: delta, text: points ? `${fmtNum(delta, 1)} п. п.` : fmtPct(delta) }];
-  }).sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount)).slice(0, 3);
-  if (changes.length) facts.push(`Изменения к предыдущему месяцу — ${changes.map(change =>
-    `${change.label.toLocaleLowerCase("ru")} ${change.amount > 0 ? "+" : ""}${change.text}`).join(", ")}.`);
-  if (!comparableRoster) facts.push("Состав специалистов по месяцам различается. Для сравнения нужна одинаковая выборка.");
-
-  const goals = profile?.scoring?.benchmarks || {};
-  const misses = available.flatMap(({ key, label, goal, format }) => {
-    const target = goal ? Number(goals[goal]) : NaN;
-    return Number.isFinite(target) && target > 0 && current[key] < target
-      ? [{ label, target: format(target), value: format(current[key]), gap: (target - current[key]) / target }]
-      : [];
-  }).sort((a, b) => b.gap - a.gap).slice(0, 2);
-  if (misses.length) facts.push(`Приоритет для разбора — отклонение от заданных целей. ${misses.map(item =>
-    `${item.label} — ${item.value} при цели ${item.target}.`).join(" ")}`);
-  return facts.join(" ");
-}
-
-function buildLeadershipConclusion({ periodKey, scopeType, scopeId }, { prepared, notesByDoctor } = {}) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodKey)) return null;
-  const ids = leadershipDoctorIds(periodKey, scopeType, scopeId);
-  if (!ids.length) return null;
-  const selection = { periodKey, scopeType, scopeId, title: scopeType === "doctor" ? doctorName(scopeId) : scopeId };
-  const previousMonth = prevMonthKey(periodKey);
-  const previousIds = leadershipDoctorIds(previousMonth, scopeType, scopeId);
-  const sameRoster = !previousIds.length || (previousIds.length === ids.length && previousIds.every(id => ids.includes(id)));
-  const profile = scopeType === "doctor" ? profileForDoctor(scopeId)
-    : scopeType === "department" ? departmentProfile(scopeId) : deptProfile(scopeId);
-  return {
-    ...selection,
-    summary: leadershipSummary(leadershipMetrics(ids, periodKey, prepared),
-      sameRoster ? leadershipMetrics(previousIds, previousMonth, prepared) : null, profile, sameRoster),
-    themes: leadershipThemes(periodKey, ids, notesByDoctor ?? leadershipNotesByDoctor()),
-    comment: leadershipNoteText(DB.dynamicNotes?.[leadershipCommentKey(selection)]),
-  };
-}
-
-async function saveLeadershipComment(selection, value) {
-  const notes = DB.dynamicNotes ||= {};
-  const key = leadershipCommentKey(selection);
-  const text = value.trim().slice(0, LEADERSHIP_COMMENT_LIMIT);
-  const old = notes[key];
-  if (text) notes[key] = text;
-  else delete notes[key];
-  try {
-    if (await saveLocal({ dynamicNotes: true })) return true;
-  } catch (error) {
-    console.warn("Leadership comment save:", error);
+  const firstObservation = excerpt(previous.month, previous.sentences[0]);
+  if (!directions.size) return `${insufficient} ${firstObservation} ${excerpt(periodKey, current[0])}`;
+  if (directions.size > 1) {
+    const observations = [...new Set(directions.values())].slice(0, 2).map(text => excerpt(periodKey, text));
+    return `Перенаправления — динамика неоднозначна. ${firstObservation} ${observations.join(" ")}`;
   }
-  if (old === undefined) delete notes[key];
-  else notes[key] = old;
-  return false;
+  const [[direction, observation]] = directions;
+  return `Перенаправления — ${direction}. ${firstObservation} ${excerpt(periodKey, observation)}`;
+}
+
+function buildLeadershipConclusion(selection, commentsByPeriod) {
+  // Keep the summary and themes fields for already published Viewer formats.
+  const base = { ...selection, summary: "", themes: [], comment: leadershipNoteValues(leadershipNoteKeys(selection)).comment };
+  if (selection.scopeType !== "doctor") return base;
+  const physicianNotes = leadershipPhysicianNotes(selection, commentsByPeriod).map(note => {
+    const { blockKey, title } = note;
+    return { blockKey, title, ...leadershipNoteValues(note) };
+  });
+  return { ...base, summary: leadershipReferralTrend(selection, commentsByPeriod), physicianNotes };
+}
+
+let leadershipSaveQueue = Promise.resolve();
+function saveLeadershipFields(changes) {
+  const notes = DB.dynamicNotes;
+  const saved = leadershipSaveQueue.then(async () => {
+    if (notes !== DB.dynamicNotes) return false;
+    const previous = changes.map(([key]) => [key, notes[key]]);
+    const apply = ([key, value]) => {
+      if (value === undefined) delete notes[key];
+      else notes[key] = value;
+    };
+    changes.forEach(apply);
+    try {
+      if (await saveLocal({ dynamicNotes: true })) return true;
+    } catch (error) {
+      console.warn("Leadership comment save:", error);
+    }
+    previous.forEach(apply);
+    return false;
+  });
+  leadershipSaveQueue = saved.catch(() => {});
+  return saved;
 }
 
 const leadershipDrafts = new Map();
 const leadershipSaving = new Set();
+const leadershipEditors = new Map();
 let leadershipEditorNotes = null;
-let leadershipSelection = null;
 let leadershipRead = null;
 
 function cancelLeadershipRead() {
-  if (!leadershipRead) return;
-  if (leadershipRead.requested) DESKTOP_API.cancelBackgroundOperation?.(leadershipRead.operationId)?.catch(() => {});
   leadershipRead = null;
 }
 
-function renderLeadershipComment() {
-  const field = document.getElementById("leadershipComment");
-  const button = document.getElementById("leadershipSaveComment");
-  const status = document.getElementById("leadershipCommentStatus");
-  const key = leadershipCommentKey(leadershipSelection);
-  const saving = leadershipSaving.has(key);
-  const dirty = leadershipDrafts.has(key);
-  field.value = leadershipDrafts.get(key) ?? leadershipNoteText(DB.dynamicNotes?.[key]);
-  button.disabled = saving || !dirty;
-  status.textContent = saving ? "Сохраняется…" : dirty ? "Есть несохранённые изменения" : "";
+function leadershipNoteEditor(note, { canEditSource, onSaved }) {
+  const { commentKey, copyKey, source } = note;
+  const form = document.getElementById("leadershipNoteTemplate").content.firstElementChild.cloneNode(true);
+  const heading = form.querySelector("h4");
+  heading.hidden = !note.showTitle;
+  heading.textContent = note.title || "";
+  const sourceField = form.querySelector("[data-leadership-source]");
+  const sourceLabel = sourceField.closest("label");
+  const sourceCaption = sourceLabel.querySelector("span");
+  const commentField = form.querySelector("[data-leadership-comment]");
+  const saveButton = form.querySelector("[type=submit]");
+  const restore = form.querySelector("[data-leadership-restore]");
+  const status = form.querySelector("[role=status]");
+  sourceLabel.hidden = !canEditSource;
+  commentField.maxLength = LEADERSHIP_COMMENT_LIMIT;
+
+  const sync = (message = "") => {
+    const stored = leadershipNoteValues(note);
+    const draft = leadershipDrafts.get(commentKey);
+    const current = draft ?? stored;
+    const saving = leadershipSaving.has(commentKey);
+    if (sourceField.value !== current.text) sourceField.value = current.text;
+    if (commentField.value !== current.comment) commentField.value = current.comment;
+    sourceCaption.textContent = current.text === source ? "Текст из отчёта врача" : "Версия для главврача";
+    sourceField.disabled = commentField.disabled = restore.disabled = saving;
+    restore.hidden = !canEditSource || current.text === source;
+    saveButton.disabled = saving || !draft;
+    status.textContent = message || (saving ? "Сохраняется…" : draft ? "Есть несохранённые изменения" : "");
+  };
+  const updateDraft = () => {
+    const stored = leadershipNoteValues(note);
+    const draft = { text: sourceField.value, comment: commentField.value };
+    if (draft.text !== stored.text || draft.comment !== stored.comment) leadershipDrafts.set(commentKey, draft);
+    else leadershipDrafts.delete(commentKey);
+    sync();
+  };
+  form.addEventListener("input", updateDraft);
+  restore.addEventListener("click", () => {
+    sourceField.value = source;
+    updateDraft();
+  });
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    const draft = leadershipDrafts.get(commentKey);
+    if (!draft || leadershipSaving.has(commentKey)) return;
+    const notes = DB.dynamicNotes;
+    const stored = leadershipNoteValues(note);
+    const changes = [[commentKey, draft.comment.trim() || undefined]];
+    if (canEditSource && draft.text !== stored.text) {
+      changes.push([copyKey, draft.text === source ? undefined : draft.text]);
+    }
+    leadershipSaving.add(commentKey);
+    sync();
+    const saved = await saveLeadershipFields(changes);
+    if (notes !== DB.dynamicNotes) return;
+    leadershipSaving.delete(commentKey);
+    if (saved) leadershipDrafts.delete(commentKey);
+    const editor = leadershipEditors.get(commentKey);
+    editor?.sync(saved ? "Сохранено" : "Не удалось сохранить изменения");
+    if (saved) editor?.onSaved?.();
+  });
+  leadershipEditors.set(commentKey, { sync, onSaved });
+  sync();
+  return form;
 }
 
-function renderLeadershipConclusion(conclusion, status) {
-  document.getElementById("leadershipSummary").textContent = conclusion.summary;
-  document.getElementById("leadershipCalculationStatus").textContent = status;
-  document.getElementById("leadershipPrepare").hidden = !status;
-  const list = document.getElementById("leadershipThemes");
-  list.replaceChildren(...conclusion.themes.map(theme => {
-    const item = document.createElement("li");
-    item.textContent = `${theme.label} · ${fmtNum(theme.count)}`;
-    return item;
-  }));
-  list.hidden = !conclusion.themes.length;
-  document.getElementById("leadershipNoThemes").hidden = Boolean(conclusion.themes.length);
+function renderLeadershipCards(selected, selections, commentsByPeriod) {
+  const root = document.getElementById("leadershipBody");
+  const content = document.createDocumentFragment();
+  const doctorCard = doctor => {
+    const card = document.createElement("article");
+    card.className = "card leadership-doctor";
+    const title = document.createElement(selected.scopeType === "department" ? "h4" : "h3");
+    title.textContent = doctor.title;
+    const trend = document.createElement("p");
+    trend.className = "leadership-trend";
+    const showTrend = () => {
+      trend.textContent = leadershipReferralTrend(doctor, commentsByPeriod);
+      trend.hidden = !trend.textContent;
+    };
+    const notes = leadershipPhysicianNotes(doctor, commentsByPeriod);
+    card.append(title, ...notes.map(note => leadershipNoteEditor(
+      { ...note, showTitle: notes.length > 1 }, { canEditSource: true, onSaved: showTrend }
+    )), trend);
+    showTrend();
+    return card;
+  };
+
+  if (selected.scopeType === "doctor") {
+    content.append(doctorCard(selected));
+  } else {
+    const group = document.createElement("section");
+    group.className = "card";
+    const title = document.createElement("h3");
+    title.textContent = selected.title;
+    group.append(title, leadershipNoteEditor(leadershipNoteKeys(selected), { canEditSource: false }));
+    content.append(group);
+    const doctorIds = new Set(selected.doctorIds);
+    const doctors = selections.filter(item => item.scopeType === "doctor" && doctorIds.has(item.scopeId));
+    if (selected.scopeType === "department") {
+      const groups = Map.groupBy(doctors, doctor => doctor.specialization || "Без специализации");
+      for (const [name, members] of [...groups].sort(([first], [second]) => first.localeCompare(second, "ru"))) {
+        const section = document.createElement("section");
+        const heading = document.createElement("h3");
+        heading.className = "leadership-specialization";
+        heading.textContent = name;
+        section.append(heading, ...members.map(doctorCard));
+        content.append(section);
+      }
+    } else {
+      content.append(...doctors.map(doctorCard));
+    }
+  }
+  root.replaceChildren(content);
+  root.hidden = false;
 }
 
 async function renderLeadership() {
   if (!DESKTOP_API) return;
-  cancelLeadershipRead();
-  if (leadershipEditorNotes !== DB.dynamicNotes) {
-    leadershipEditorNotes = DB.dynamicNotes;
+  const notes = DB.dynamicNotes ||= {};
+  if (leadershipEditorNotes !== notes) {
+    leadershipEditorNotes = notes;
     leadershipDrafts.clear();
     leadershipSaving.clear();
   }
-  const selects = { period: document.getElementById("leadershipPeriod"), scope: document.getElementById("leadershipScope"),
-    subject: document.getElementById("leadershipSubject") };
+  leadershipEditors.clear();
+  const request = {};
+  leadershipRead = request;
+  const period = document.getElementById("leadershipPeriod");
+  const scope = document.getElementById("leadershipScope");
+  const subject = document.getElementById("leadershipSubject");
   const periods = monthKeysSorted();
-  const periodKey = periods.includes(selects.period.value) ? selects.period.value : periods.at(-1);
-  selects.period.replaceChildren(...periods.map(period => new Option(monthLabel(period), period)));
-  if (periodKey) selects.period.value = periodKey;
-  const subjects = periodKey ? leadershipConclusionSelections(periodKey) : [];
-  const scopeType = selects.scope.value;
-  const matching = subjects.filter(row => row.scopeType === scopeType);
-  const selected = matching.find(row => row.scopeId === selects.subject.value) || matching[0];
-  selects.subject.replaceChildren(...matching.map(row => new Option(row.title, row.scopeId)));
-  if (selected) selects.subject.value = selected.scopeId;
-  selects.period.disabled = !periods.length;
-  selects.scope.disabled = !periods.length;
-  selects.subject.disabled = !selected;
-  leadershipSelection = selected || null;
-  document.getElementById("leadershipBody").hidden = !selected;
-  const empty = document.getElementById("leadershipEmpty");
-  empty.hidden = Boolean(selected);
-  empty.textContent = periods.length ? "За выбранный период нет отчётов этого уровня." : "Загрузите данные на вкладке «Данные».";
+  const periodKey = periods.includes(period.value) ? period.value : periods.at(-1);
+  period.replaceChildren(...periods.map(month => new Option(monthLabel(month), month)));
+  if (periodKey) period.value = periodKey;
+  const selections = periodKey ? leadershipConclusionSelections(periodKey) : [];
+  const matching = selections.filter(item => item.scopeType === scope.value);
+  const selected = matching.find(item => item.scopeId === subject.value) || matching[0];
+  subject.replaceChildren(...matching.map(item => new Option(item.title, item.scopeId)));
+  if (selected) subject.value = selected.scopeId;
+  period.disabled = scope.disabled = !periods.length;
+  subject.disabled = !selected;
+
+  const root = document.getElementById("leadershipBody");
+  const status = document.getElementById("leadershipStatus");
+  root.hidden = true;
+  root.replaceChildren();
+  status.hidden = false;
+  status.textContent = periods.length ? "За выбранный месяц нет врачей в этой выборке." : "Загрузите отчёты на вкладке «Данные».";
   if (!selected) return;
 
-  document.getElementById("leadershipTitle").textContent = selected.title;
-  renderLeadershipComment();
-  const notesByDoctor = leadershipNotesByDoctor();
-  const withoutMetrics = buildLeadershipConclusion(selected, { prepared: null, notesByDoctor });
-  renderLeadershipConclusion({ ...withoutMetrics, summary: "" }, "");
-  const calculationStatus = document.getElementById("leadershipCalculationStatus");
-  calculationStatus.textContent = "Загружаются готовые расчёты…";
-  const request = { operationId: crypto.randomUUID(), requested: false };
-  leadershipRead = request;
-  const revision = metricsCalculationRevision;
+  status.textContent = "Загружаются комментарии…";
+  const months = leadershipHistoryMonths(periodKey).filter(month => DB.months[month]);
+  let commentsByPeriod = {};
+  let message = "";
   try {
-    while (desktopWriterPromise) await desktopWriterPromise;
-    if (leadershipRead !== request) return;
-    if (desktopSnapshotNeeded) {
-      renderLeadershipConclusion(withoutMetrics, "Сохраните рабочую базу на вкладке «Данные», чтобы открыть готовые расчёты.");
-      return;
-    }
-    const requestedRevision = desktopDataRevision;
-    request.requested = true;
-    const result = await DESKTOP_API.readPreparedReport({ operationId: request.operationId, selection: {
-      month: periodKey, previousMonth: prevMonthKey(periodKey), doctorIds: leadershipDoctorIds(periodKey, scopeType, selected.scopeId),
-      groups: [], activityKeys: [], primaryDoctorId: null,
-    } });
-    request.requested = false;
-    if (result.dataRevision > desktopDataRevision && desktopWriterPromise) await desktopWriterPromise;
-    if (leadershipRead !== request) return;
-    if (revision !== metricsCalculationRevision) return renderLeadership();
-    if (!result.prepared || !Number.isInteger(result.dataRevision) ||
-        result.dataRevision < requestedRevision || result.dataRevision > desktopDataRevision) {
-      if (result.needsRepair) reportYearsNeedingRepair.add(periodKey.slice(0, 4));
-      renderLeadershipConclusion(withoutMetrics, "Для вывода по показателям подготовьте отчёты на вкладке «Данные».");
-      return;
-    }
-    renderLeadershipConclusion(buildLeadershipConclusion(selected, { prepared: result.prepared, notesByDoctor }), "");
+    commentsByPeriod = await loadMobilePublicationComments(months);
   } catch (error) {
-    if (leadershipRead !== request) return;
-    console.warn("Leadership report:", error);
-    renderLeadershipConclusion(withoutMetrics, "Не удалось открыть готовые расчёты.");
-  } finally {
-    if (leadershipRead === request) leadershipRead = null;
+    console.warn("Leadership report comments:", error);
+    message = "Не удалось загрузить комментарии к отдельным блокам отчёта.";
   }
+  if (leadershipRead !== request || notes !== DB.dynamicNotes) return;
+  status.textContent = message;
+  status.hidden = !message;
+  renderLeadershipCards(selected, selections, commentsByPeriod);
 }
 
 function bindLeadershipControls() {
   for (const id of ["leadershipPeriod", "leadershipScope", "leadershipSubject"]) {
     document.getElementById(id).addEventListener("change", renderLeadership);
   }
-  document.getElementById("leadershipPrepare").addEventListener("click", () => switchTab("data"));
-  const field = document.getElementById("leadershipComment");
-  const status = document.getElementById("leadershipCommentStatus");
-  const button = document.getElementById("leadershipSaveComment");
-  field.addEventListener("input", () => {
-    if (!leadershipSelection) return;
-    const key = leadershipCommentKey(leadershipSelection);
-    const dirty = field.value !== leadershipNoteText(DB.dynamicNotes?.[key]);
-    const saving = leadershipSaving.has(key);
-    if (dirty) leadershipDrafts.set(key, field.value);
-    else leadershipDrafts.delete(key);
-    button.disabled = saving || !dirty;
-    if (!saving) status.textContent = dirty ? "Есть несохранённые изменения" : "";
-  });
-  button.addEventListener("click", async () => {
-    const selection = leadershipSelection;
-    if (!selection) return;
-    const key = leadershipCommentKey(selection);
-    if (leadershipSaving.has(key) || !leadershipDrafts.has(key)) return;
-    const notes = DB.dynamicNotes;
-    const value = leadershipDrafts.get(key);
-    leadershipSaving.add(key);
-    button.disabled = true;
-    status.textContent = "Сохраняется…";
-    const saved = await saveLeadershipComment(selection, value);
-    if (notes !== DB.dynamicNotes) return;
-    leadershipSaving.delete(key);
-    if (saved && leadershipDrafts.get(key) === value) leadershipDrafts.delete(key);
-    if (!saved && !leadershipDrafts.has(key)) leadershipDrafts.set(key, value);
-    if (!leadershipSelection || leadershipCommentKey(leadershipSelection) !== key) return;
-    renderLeadershipComment();
-    if (!saved) status.textContent = "Не удалось сохранить комментарий";
-    else if (!leadershipDrafts.has(key)) status.textContent = "Комментарий сохранён";
-  });
 }

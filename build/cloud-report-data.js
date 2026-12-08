@@ -18,19 +18,24 @@ function cloudReportNumbers(result, report) {
   return { version: 1, metrics: definitions.map(([id, value, unit]) => ({ id, value: Number.isFinite(value) ? value : null, unit })) };
 }
 
+function reportNarrativeText(narrative) {
+  if (typeof narrative === "string") return narrative;
+  if (narrative?.format !== "rich-v1") return "";
+  if (typeof narrative.html !== "string") return typeof narrative.text === "string" ? narrative.text : "";
+  const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…" };
+  return narrative.html.replace(/<br\s*\/?\s*>|<\/(?:p|div)>/gi, "\n").replace(/<[^>]*>/g, "")
+    .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity) => {
+      if (!entity.startsWith("#")) return entities[entity.toLowerCase()] ?? match;
+      const code = entity[1].toLowerCase() === "x" ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
+      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
+    }).trim();
+}
+
 function cloudReportDynamics(monthKey, getResult, profile, noteKey, { includeScoreChart = true } = {}) {
   const dynamics = buildDynamics(calendarYearMonthKeys(monthKey), monthKey, getResult, 12, profile);
   if (!dynamics.rows.length) return null;
   const notes = DB.dynamicNotes || {}, manual = Object.prototype.hasOwnProperty.call(notes, noteKey);
   const narrative = manual ? notes[noteKey] : buildDynamicsCommentary(dynamics);
-  const entities = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", ndash: "–", mdash: "—", hellip: "…" };
-  const conclusion = typeof narrative === "string" ? narrative : narrative?.format === "rich-v1"
-    ? String(narrative.html || "").replace(/<br\s*\/?\s*>|<\/(?:p|div)>/gi, "\n").replace(/<[^>]*>/g, "")
-      .replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (match, entity) => {
-        if (!entity.startsWith("#")) return entities[entity.toLowerCase()] ?? match;
-        const code = entity[1].toLowerCase() === "x" ? parseInt(entity.slice(2), 16) : Number(entity.slice(1));
-        return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : match;
-      }).trim() : "";
   const chart = (id, title, keys, unit) => mobilePublicationChart(id, title, "line", dynamics.months.map(monthLabel),
     keys.map(([key, label, color]) => ({ label, color,
       values: dynamics.rows.find(row => row.key === key)?.values || dynamics.months.map(() => null) })), unit);
@@ -42,7 +47,7 @@ function cloudReportDynamics(monthKey, getResult, profile, noteKey, { includeSco
       target: row.target != null ? `${row.lower ? "≤" : "≥"} ${row.fmt(row.target)}` : "",
       state: row.improving === true ? "good" : row.improving === false ? "bad" : "neutral" })),
     growth: dynamics.growth.slice(0, 8).map(dynamicsMetricComment), risk: dynamics.risk.slice(0, 8).map(dynamicsMetricComment),
-    conclusion, conclusionManual: manual,
+    conclusion: reportNarrativeText(narrative), conclusionManual: manual,
     charts: [
       chart("money", "Выручка по месяцам", [["sales", "Собственная выручка", "#2563eb"], ["withRef", "С перенаправлениями", "#7c3aed"]], "₽"),
       chart("traffic", "Визиты и пациенты", [["visits", "Визиты", "#2563eb"], ["patients", "Пациенты", "#16a34a"]], "шт."),

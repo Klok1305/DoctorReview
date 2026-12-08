@@ -878,14 +878,23 @@ test("standalone leadership encryption grants the period key to the named doctor
   const pages = doctors.map(({ doctorId }) => ({
     doctorId, periodKey, pageType: "doctor", scopeId: doctorId, title: "Личный отчёт", html: "<div>Личный отчёт</div>",
   }));
-  const entries = [{ periodKey, scopeType: "doctor", scopeId: "d2", title: doctors[1].displayName,
-    summary: "Текст руководству", themes: [], comment: "Закрытый тестовый комментарий" }];
+  const privateCopy = "Отредактированная версия для руководства";
+  const supplement = "Закрытое дополнение к комментарию";
+  const entries = [
+    { periodKey, scopeType: "department", scopeId: "Терапия", title: "Терапия",
+      summary: "", themes: [], comment: "Комментарий по отделению", doctorIds: ["d1", "d2"] },
+    { periodKey, scopeType: "doctor", scopeId: "d1", title: doctors[0].displayName,
+      summary: "Текст руководству", themes: [], comment: "Старый комментарий" },
+    { periodKey, scopeType: "doctor", scopeId: "d2", title: doctors[1].displayName,
+      summary: "", themes: [], comment: "", specialization: "Неврология",
+      physicianNotes: [{ blockKey: "", title: "Выводы и комментарии", text: privateCopy, comment: supplement }] },
+  ];
   const created = await createStandaloneViewerHtml({
     appVersion: "test", periods: [periodKey], doctors, pages, leadership: { doctorIds: ["d1"], entries },
     credentials: database.viewerExportCredentials(["d1", "d2"], { adminPin: "654321" }),
   });
   const html = created.buffer.toString("utf8");
-  assert.ok(!html.includes(entries[0].comment));
+  assert.ok([entries[0].comment, privateCopy, supplement].every(text => !html.includes(text)));
   const embedded = html.match(/<script id="standaloneViewerData" type="application\/json">([\s\S]*?)<\/script>/);
   const bundle = JSON.parse(embedded[1]);
   const record = bundle.leadershipPages[0];

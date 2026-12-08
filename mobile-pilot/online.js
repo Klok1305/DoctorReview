@@ -76,13 +76,14 @@ async function loadLeadership({ loadScopes = false } = {}) {
     }
     const scope = leadershipScopes.find(entry => leadershipView.scopeKey(entry) === scopeSelect.value);
     let conclusion = null;
+    let doctors = [];
     if (scope) {
       params.set("scopeType", scope.scopeType);
       params.set("scopeId", scope.scopeId);
-      ({ conclusion } = await requestJson(url(), signal));
+      ({ conclusion, doctors = [] } = await requestJson(url(), signal));
       if (signal.aborted) return;
     }
-    leadershipView.render(leadershipBody, conclusion);
+    leadershipView.render(leadershipBody, conclusion, doctors);
     leadershipBody.hidden = false;
     statusLine.textContent = "";
   } catch (error) {

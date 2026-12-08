@@ -1272,6 +1272,47 @@ function createWindow() {
               openDoctorGoalSettings('d1');
               const doctorGoalBlockOpens = document.getElementById('doctorMetricSettingsCard').open;
               setPageBlockOpen('settings.export', true); setPageBlockOpen('settings.staff', true); setPageBlockOpen('data.json', true);
+              await DESKTOP_API.saveComment({
+                scopeType: 'doctor', scopeId: 'd1', periodKey: '2026-02', blockKey: 'doctor.appointments',
+                bodyText: 'Комментарий врачу по назначениям', bodyHtml: 'Комментарий врачу по назначениям'
+              });
+              await switchTab('leadership');
+              const leadershipPeriod = document.getElementById('leadershipPeriod');
+              const leadershipScope = document.getElementById('leadershipScope');
+              const leadershipSubject = document.getElementById('leadershipSubject');
+              leadershipPeriod.value = '2026-02';
+              leadershipScope.value = 'doctor';
+              await renderLeadership();
+              leadershipSubject.value = 'd1';
+              await renderLeadership();
+              const leadershipForms = document.querySelectorAll('#leadershipBody form');
+              const leadershipForm = leadershipForms[0];
+              const sourceField = leadershipForm?.querySelector('[data-leadership-source]');
+              const supplementField = leadershipForm?.querySelector('[data-leadership-comment]');
+              const leadershipImported = Boolean(sourceField?.value.includes('Строка подробного комментария 18'))
+                && leadershipForms[1]?.querySelector('[data-leadership-source]').value === 'Комментарий врачу по назначениям';
+              const leadershipFieldsAligned = Boolean(sourceField && supplementField)
+                && sourceField.getBoundingClientRect().right < supplementField.getBoundingClientRect().left;
+              if (leadershipImported) {
+                sourceField.value = 'Копия комментария врача для руководства';
+                supplementField.value = 'Дополнение к выводу главврачу';
+                supplementField.dispatchEvent(new Event('input', { bubbles: true }));
+                leadershipForm.requestSubmit();
+                await leadershipSaveQueue;
+              }
+              leadershipScope.value = 'department';
+              await renderLeadership();
+              leadershipSubject.value = resolvedDepartmentName('d1');
+              await renderLeadership();
+              const leadershipCard = [...document.querySelectorAll('#leadershipBody .leadership-doctor')]
+                .find(card => card.querySelector('h4')?.textContent === doctorName('d1'));
+              const selectedDepartment = leadershipConclusionSelections('2026-02')
+                .find(item => item.scopeType === 'department' && item.scopeId === resolvedDepartmentName('d1'));
+              const leadershipCommentsValid = leadershipImported && leadershipFieldsAligned
+                && document.querySelectorAll('#leadershipBody .leadership-doctor').length === selectedDepartment.doctorIds.length
+                && leadershipCard?.querySelector('[data-leadership-source]').value === 'Копия комментария врача для руководства'
+                && leadershipCard?.querySelector('[data-leadership-comment]').value === 'Дополнение к выводу главврачу'
+                && DB.dynamicNotes['doctor|2026-02|d1'].html.includes('Строка подробного комментария 18');
               await switchTab('doctor');
               await new Promise(resolve => setTimeout(resolve, 200));
               return {
@@ -1334,6 +1375,7 @@ function createWindow() {
                 doctorReferralAverageDynamicsDetails,
                 dynamicConclusionValid,
                 dynamicConclusionDetails,
+                leadershipCommentsValid,
                 mirrorRevenueChartValid,
                 mirrorRevenueDetails,
                 interdisciplinaryFocus,
@@ -1871,6 +1913,7 @@ function createWindow() {
         result.rendererErrors = smokeRendererErrors.slice();
         const passed = result.dataPage && result.optionalLibrariesDeferred && result.xlsx && result.chart && result.desktop
           && result.rendererErrors.length === 0
+          && (PDF_SMOKE_TEST || result.leadershipCommentsValid)
           && (PDF_SMOKE_TEST || (result.pageBlockCollapseValid && result.exportSpacingValid && result.doctorGoalBlockOpens && result.headerUpdateControlsValid && result.importQueueControlsValid))
           && (PDF_SMOKE_TEST || (result.primaryReturnValuesValid && result.primaryPatientsValid && result.clientShareChartValid && result.viewerPrimaryPatientsValid && result.reputationReportsValid && result.reviewCountsValid && result.separateVectorChartsValid && result.departmentYearHeadersValid))
           && (PDF_SMOKE_TEST || (result.xlsxWorkerValid && result.crossClientGoldenValid && result.departmentPage && result.persistedReportPreparationValid && result.departmentCharts && result.departmentTotalValid && result.reportLeaderboardsValid && result.specializationSummaryValid && result.specializationPrimaryReturnHeaderValid && result.specializationFocusBlockValid && result.heatmapLayoutValid && result.doctorHeaderMetricsValid && result.doctorHeaderLayoutValid && result.clientBaseDynamicsValid && result.clientBaseButtonsValid && result.doctorGoalsSummaryValid && result.appointmentTablesCollapseValid && result.doctorSemanticSectionsValid && result.doctorReferralAverageDynamicsValid && result.dynamicConclusionValid && result.mirrorRevenueChartValid && result.interdisciplinaryFocus && result.viewerPatientRegisterValid && result.viewerChartsValid && result.viewerRatingsValid && result.doctorMetricSettings && result.commentWorkflowValid))

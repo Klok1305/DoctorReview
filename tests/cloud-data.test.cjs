@@ -15,7 +15,7 @@ function fixtureContext() {
     document: { getElementById: () => null, querySelectorAll: () => [], addEventListener() {}, createElement() { throw new Error("JSON attempted dashboard rendering"); } },
     localStorage: { getItem: () => null, setItem() {} }, navigator: {}, crypto: crypto.webcrypto, TextEncoder, DOMException, Blob, Intl, setTimeout, clearTimeout });
   vm.runInContext(fs.readFileSync(path.join(root, "mobile-pilot/report-presentation.js"), "utf8"), context);
-  for (const file of ["app-core.js", "app-parsers.js", "app-metrics.js", "cloud-report-data.js", "app-ui.js"]) {
+  for (const file of ["app-core.js", "app-parsers.js", "app-metrics.js", "cloud-report-data.js", "leadership-conclusions.js", "app-ui.js"]) {
     vm.runInContext(fs.readFileSync(path.join(root, "build", file), "utf8"), context, { filename: file });
   }
   vm.runInContext(`
@@ -356,15 +356,23 @@ test("v3 JSON manual upload, PIN access, report rendering, catalog privacy and d
   const context = fixtureContext();
   vm.runInContext('DB.doctors.d2.name = "Шеин Тестовый"', context);
   const payload = await vm.runInContext("buildCloudPublicationPayload()", context);
-  const conclusion = { periodKey: "2026-03", scopeType: "department", scopeId: "A", title: "A",
-    summary: "Изменение выручки", themes: [{ label: "Загрузка расписания", count: 2 }], comment: "Вывод проверки доступа" };
-  payload.leadership = { doctorIds: ["d2"], entries: [conclusion] };
+  context.subjects = payload.doctors;
+  const entries = JSON.parse(JSON.stringify(await vm.runInContext(`
+    DB.dynamicNotes[leadershipNoteKeys({ periodKey: "2026-03", scopeType: "doctor", scopeId: "d1" }).commentKey]
+      = "Дополнение руководителю только в выводах";
+    buildLeadershipPublication(["2026-03"], subjects, () => {}, () => false)
+  `, context)));
+  const conclusion = entries.find(entry => entry.scopeType === "department");
+  const doctors = entries.filter(entry => entry.scopeType === "doctor");
+  const privateComment = doctors.find(entry => entry.scopeId === "d1").physicianNotes[0].comment;
+  assert.match(privateComment, /только в выводах/u);
+  payload.leadership = { doctorIds: ["d2"], entries };
   const publication = bundle(payload);
   assert.throws(() => bundle({ ...payload, leadership: { ...payload.leadership, doctorIds: ["d1"] } }), /доступ к выводам/);
   assert.throws(() => bundle({ ...payload, leadership: { ...payload.leadership, entries: [{ ...conclusion, title: "Другой текст" }] } }), /вывод руководству/);
   const queue = new BackgroundTaskQueue();
   try {
-    await assert.rejects(queue.run("cloud-publication", { ...publication, privacyPatterns: [conclusion.comment] }), /пациента/);
+    await assert.rejects(queue.run("cloud-publication", { ...publication, privacyPatterns: [privateComment] }), /пациента/);
   } finally { queue.close(); }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "klinvekt-data-http-"));
   const server = createMobileServer({ dataDir: dir, cloudPortalId: "portal" });
@@ -391,7 +399,10 @@ test("v3 JSON manual upload, PIN access, report rendering, catalog privacy and d
   const catalog = await (await fetch(base + "/api/cloud/context", { headers })).json();
   assert.equal(catalog.pages.length, 2); assert.doesNotMatch(JSON.stringify(catalog), /report|numbers|pinHash|Kommentar/);
   const response = await fetch(base + "/api/cloud/pages/" + catalog.pages[1].pageId, { headers });
-  assert.equal(response.status, 200); assert.match(await response.text(), /cloud-data-report.*Доктор Первый/s);
+  assert.equal(response.status, 200);
+  const pageHtml = await response.text();
+  assert.match(pageHtml, /cloud-data-report.*Доктор Первый/s);
+  assert.ok(!pageHtml.includes(privateComment));
   const forbidden = publication.pages.find(page => page.kind === "clinic");
   assert.equal((await fetch(base + "/api/cloud/pages/" + forbidden.pageId, { headers })).status, 403);
   assert.equal((await fetch(leadership + "&scopeType=department&scopeId=A", { headers })).status, 403);
@@ -403,10 +414,10 @@ test("v3 JSON manual upload, PIN access, report rendering, catalog privacy and d
     const access = await (await fetch(base + "/api/cloud/admin", { headers })).json();
     assert.deepEqual(access.leadershipPeriods, ["2026-03"]);
     assert.deepEqual((await (await fetch(leadership, { headers })).json()).scopes,
-      [{ scopeType: "department", scopeId: "A", title: "A" }]);
+      entries.map(({ scopeType, scopeId, title }) => ({ scopeType, scopeId, title })));
     const response = await fetch(leadership + "&scopeType=department&scopeId=A", { headers });
     assert.equal(response.headers.get("cache-control"), "no-store");
-    assert.deepEqual((await response.json()).conclusion, conclusion);
+    assert.deepEqual(await response.json(), { conclusion, doctors });
   }
   await publish(bundle({ doctors: [], pages: [] }));
   assert.equal((await fetch(base + "/api/cloud/pages/" + catalog.pages[1].pageId, { headers })).status, 401);

@@ -269,31 +269,27 @@
       </select></label>
       <label class="fld"><span>Отчёт</span><select id="leadershipSubject"></select></label>
     </div>
-    <p id="leadershipEmpty" class="muted" role="status" hidden></p>
+    <p id="leadershipStatus" class="muted" role="status" hidden></p>
   </div>
-  <div id="leadershipBody" hidden>
-    <article class="card">
-      <h3 id="leadershipTitle"></h3>
-      <p id="leadershipSummary" class="leadership-summary" aria-live="polite"></p>
-      <p id="leadershipCalculationStatus" class="small muted" role="status"></p>
-      <button id="leadershipPrepare" class="btn mini" type="button" hidden>К подготовке отчётов</button>
-    </article>
-    <article class="card">
-      <h3>Повторяющиеся темы в выводах</h3>
-      <p class="small muted">Сопоставляются сохранённые выводы по врачам этой выборки до выбранного месяца включительно. Рядом с темой показано число выводов, где она встречается.</p>
-      <ul id="leadershipThemes"></ul>
-      <p id="leadershipNoThemes" class="small muted">В сохранённых выводах пока мало повторений для общей темы.</p>
-    </article>
-    <div class="card">
-      <label class="fld"><span>Мой комментарий</span>
-        <textarea id="leadershipComment" rows="5" maxlength="10000" placeholder="Добавьте собственный вывод о выбранном периоде"></textarea>
-      </label>
-      <div class="toolbar">
-        <button id="leadershipSaveComment" class="btn primary" type="button">Сохранить комментарий</button>
-        <span id="leadershipCommentStatus" class="small muted" role="status"></span>
+  <div id="leadershipBody" hidden></div>
+  <template id="leadershipNoteTemplate">
+    <form class="leadership-note">
+      <h4 hidden></h4>
+      <div class="leadership-note-fields">
+        <label class="fld"><span>Текст из отчёта врача</span>
+          <textarea data-leadership-source rows="5" placeholder="Комментарий в отчёте ещё не сохранён"></textarea>
+        </label>
+        <label class="fld"><span>Дополнение для главврача</span>
+          <textarea data-leadership-comment rows="5"></textarea>
+        </label>
       </div>
-    </div>
-  </div>
+      <div class="toolbar">
+        <button class="btn primary mini" type="submit">Сохранить</button>
+        <button class="btn mini" type="button" data-leadership-restore hidden>Вернуть текст из отчёта</button>
+        <span class="small muted" role="status"></span>
+      </div>
+    </form>
+  </template>
 </section>
 
 <section id="page-settings" class="page">

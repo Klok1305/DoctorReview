@@ -239,7 +239,9 @@ function createCloudRoutes({ dataDir, portalId, publisherKeyIds = [], sendJson, 
       if (scopeType !== null || scopeId !== null) {
         const conclusion = entries.find(entry => entry.scopeType === scopeType && entry.scopeId === scopeId);
         if (!conclusion) throw error("Вывод для выбранного периода не найден", 404);
-        sendJson(response, 200, { conclusion }); return;
+        const ids = conclusion.doctorIds && new Set(conclusion.doctorIds);
+        const doctors = ids && entries.filter(entry => entry.scopeType === "doctor" && ids.has(entry.scopeId));
+        sendJson(response, 200, { conclusion, ...(doctors ? { doctors } : {}) }); return;
       }
       sendJson(response, 200, { scopes: entries.map(({ scopeType, scopeId, title }) => ({ scopeType, scopeId, title })) });
       return;

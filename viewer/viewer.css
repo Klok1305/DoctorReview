@@ -22,6 +22,9 @@ body.viewer-app { min-height: 100vh; margin: 0; background: #f4f6fa; color: var(
 .viewer-leadership-conclusion { overflow-wrap: anywhere; line-height: 1.55; }
 .viewer-leadership-conclusion h2 { margin-top: 0; }
 .leadership-comment { white-space: pre-wrap; }
+.leadership-note-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr)); gap: 12px; margin: 12px 0; }
+.leadership-note-fields p { margin: 4px 0 0; }
+.leadership-doctor { border-top: 1px solid var(--line); padding-top: 12px; margin-top: 12px; }
 .viewer-tabs-grouped { display: block; padding: 8px; }
 .viewer-scope-personal { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 0 8px; margin-bottom: 8px; border-bottom: 1px solid rgba(100,116,139,.2); }
 .viewer-scope-groups { display: grid; gap: 8px; }

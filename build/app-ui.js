@@ -5650,29 +5650,20 @@ async function buildCloudPublicationPayload(onProgress = () => {}, isCanceled = 
   return { doctors, pages };
 }
 
-async function buildLeadershipPublication(periods, subjects, onProgress, isCanceled, operationId) {
+async function buildLeadershipPublication(periods, subjects, onProgress, isCanceled) {
   const doctorScope = new Set(subjects.map(doctor => doctor.doctorId));
-  const inScope = build => {
-    const previousScope = viewerReportDoctorScope;
-    viewerReportDoctorScope = doctorScope;
-    try { return build(); }
-    finally { viewerReportDoctorScope = previousScope; }
-  };
-  const notesByDoctor = inScope(leadershipNotesByDoctor);
+  const commentsByPeriod = {};
   const entries = [];
   for (const periodKey of periods) {
     if (isCanceled()) throw new DOMException("Операция отменена", "AbortError");
-    const selections = inScope(() => leadershipConclusionSelections(periodKey));
-    const doctorIds = selections.filter(selection => selection.scopeType === "doctor").map(selection => selection.scopeId);
-    if (!doctorIds.length) continue;
+    const selections = leadershipConclusionSelections(periodKey, doctorScope);
+    if (!selections.length) continue;
     onProgress(`Готовим выводы руководству · ${monthLabel(periodKey)}`);
-    const { prepared } = await DESKTOP_API.readPreparedReport({ operationId, selection: {
-      month: periodKey, previousMonth: prevMonthKey(periodKey), doctorIds, groups: [], activityKeys: [],
-    } });
+    const months = leadershipHistoryMonths(periodKey).filter(month => DB.months[month] && !Object.hasOwn(commentsByPeriod, month));
+    Object.assign(commentsByPeriod, await loadMobilePublicationComments(months));
     for (const [index, selection] of selections.entries()) {
       if (isCanceled()) throw new DOMException("Операция отменена", "AbortError");
-      const conclusion = inScope(() => buildLeadershipConclusion(selection, { prepared: prepared || undefined, notesByDoctor }));
-      if (conclusion) entries.push(conclusion);
+      entries.push(buildLeadershipConclusion(selection, commentsByPeriod));
       if (index % 16 === 0) await new Promise(resolve => setTimeout(resolve, 0));
     }
   }
@@ -5977,7 +5968,7 @@ async function exportViewerPackage(format = "html", { allReportDoctors = false }
     const reportModel = await createImmutableReportModel(publicationPeriodKeys, pages);
     const leadershipEntries = includeLeadership ? await buildLeadershipPublication(publicationPeriodKeys, subjects,
       message => { document.getElementById("viewerExportStatus").textContent = message; },
-      () => viewerExportCancelRequested, viewerExportOperationId) : undefined;
+      () => viewerExportCancelRequested) : undefined;
     if (viewerExportCancelRequested) throw new DOMException("Операция отменена", "AbortError");
     const avoided = Math.max(0, reportModel.bindings.length - reportModel.pages.length);
     document.getElementById("viewerExportStatus").textContent = `Модель зафиксирована · ревизия ${reportModel.revision.slice(0, 12)}… · общих страниц ${reportModel.pages.length}${avoided ? ` · исключено копий ${avoided}` : ""}`;
@@ -6559,7 +6550,7 @@ async function exportCloudPublications(action) {
     if (includeLeadership) {
       const periods = [...new Set(payload.pages.map(page => page.periodKey))];
       payload.leadershipEntries = await buildLeadershipPublication(periods, payload.doctors, progress,
-        () => cloudExportCanceled, cloudExportOperationId);
+        () => cloudExportCanceled);
     }
     if (cloudExportCanceled) throw new DOMException("Операция отменена", "AbortError");
     unsubscribe = DESKTOP_API.onBackgroundProgress(event => {

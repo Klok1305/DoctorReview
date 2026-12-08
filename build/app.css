@@ -634,9 +634,17 @@ label.fld > span { display: block; color: var(--muted); margin-bottom: 3px; }
 .leadership-filters { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); gap: 12px; }
 .leadership-filters .fld { min-width: 0; margin-bottom: 0; }
 .leadership-filters select { width: 100%; }
-.leadership-summary { max-width: 92ch; white-space: pre-line; line-height: 1.55; }
-#leadershipPrepare[hidden], #leadershipCalculationStatus:empty, #leadershipSummary:empty { display: none; }
-#leadershipComment { font-family: inherit; resize: vertical; }
+#leadershipStatus { margin-bottom: 0; }
+.leadership-doctor > h3, .leadership-doctor > h4 { margin: 0 0 12px; }
+.leadership-specialization { margin: 22px 0 10px; }
+.leadership-note + .leadership-note { border-top: 1px solid var(--line); padding-top: 14px; margin-top: 14px; }
+.leadership-note h4 { margin: 0 0 10px; }
+.leadership-note-fields { display: flex; flex-wrap: wrap; gap: 10px 16px; }
+.leadership-note-fields .fld { flex: 1 1 300px; min-width: 0; margin-bottom: 0; }
+.leadership-note-fields .fld[hidden] { display: none; }
+.leadership-note-fields textarea { width: 100%; min-height: 7em; field-sizing: content; font: inherit; resize: vertical; }
+.leadership-note .toolbar { margin: 8px 0 0; }
+.leadership-trend { margin: 14px 0 0; line-height: 1.55; overflow-wrap: anywhere; }
 .kpi {
   background: var(--card);
   border: 1px solid var(--line);
