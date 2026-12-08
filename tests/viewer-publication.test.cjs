@@ -897,3 +897,32 @@ test("standalone leadership encryption grants the period key to the named doctor
   assert.equal(Object.hasOwn(physician, "leadershipKeys"), false);
   assert.throws(() => decryptSharedPage(record, Object.values(physician.pageKeys)[0]), /расшифровать/);
 });
+
+test("standalone export preserves ordered recipient grants and decrypted report content", async () => {
+  const doctors = ["d4", "d2", "d5", "d1", "d3"].map(doctorId => ({ doctorId, department: "A" }));
+  const credentials = {
+    doctors: doctors.map(({ doctorId }, index) => ({
+      doctorId, pinCode: String(1000 + index), pinVersion: 1, headDepartments: index === 1 ? ["A"] : [],
+    })),
+    admin: { pinCode: "123456", pinVersion: 1 },
+  };
+  const pages = doctors.map(({ doctorId }) => ({
+    doctorId, periodKey: "2026-01", pageType: "doctor", title: doctorId, scopeId: doctorId, html: "<p>" + doctorId + "</p>",
+  }));
+  const { buffer } = await createStandaloneViewerHtml({ periods: ["2026-01"], doctors, credentials, pages });
+  const embedded = buffer.toString().match(/<script id="standaloneViewerData" type="application\/json">([\s\S]*?)<\/script>/);
+  const bundle = JSON.parse(embedded[1]);
+  const normalized = [...bundle.doctors, bundle.adminAccess].map((record, index) => {
+    const pin = credentials.doctors[index]?.pinCode || credentials.admin.pinCode;
+    const payload = decryptStandaloneRecord(record, pin);
+    assert.equal(payload.packageId, bundle.packageId);
+    assert.equal(payload.reportRevision, bundle.reportRevision);
+    return {
+      role: payload.accessRole, doctorId: record.doctorId, subjects: payload.subjects, bindings: payload.bindings,
+      pageIds: Object.keys(payload.pageKeys),
+      reports: reportsFromStandaloneBundle(bundle, payload).map(({ packageId, ...report }) => report),
+    };
+  });
+  // Digest of the ordered, decrypted contents from release 3.3.6.
+  assert.equal(crypto.createHash("sha256").update(JSON.stringify(normalized)).digest("hex"), "3b532772a6d011325007c976fd84e70c1b169c2dd3524a5734226cb480636d0b");
+});

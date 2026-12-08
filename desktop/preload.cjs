@@ -4,9 +4,28 @@ const { contextBridge, ipcRenderer } = require("electron");
 
 const invoke = (channel, payload) => ipcRenderer.invoke(channel, payload);
 
+async function loadDatabaseMonths(monthKeys) {
+  if (!Array.isArray(monthKeys) || monthKeys.length > 24) throw new Error("Некорректный список месяцев");
+  const keys = [...new Set(monthKeys.map(String))];
+  const months = {};
+  let dataRevision;
+  for (const monthKey of keys.length ? keys : [null]) {
+    const part = await invoke("database:load-months", { monthKey });
+    if (dataRevision !== undefined && part.dataRevision !== dataRevision) {
+      throw new Error("Рабочая база изменилась во время загрузки. Перезапустите приложение");
+    }
+    dataRevision = part.dataRevision;
+    if (part.json != null) {
+      try { months[monthKey] = JSON.parse(part.json); }
+      catch (_) { months[monthKey] = {}; } // Same fallback as loadSnapshotSelection.
+    }
+  }
+  return { months, dataRevision };
+}
+
 contextBridge.exposeInMainWorld("desktopAPI", Object.freeze({
   initialize: () => invoke("app:initialize"),
-  loadDatabaseMonths: monthKeys => invoke("database:load-months", { monthKeys }),
+  loadDatabaseMonths,
   prepareReportYear: payload => invoke("reports:prepare-year", payload),
   readPreparedReport: payload => invoke("reports:read-view", payload),
   listComments: payload => invoke("comments:list", payload),

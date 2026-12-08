@@ -270,3 +270,39 @@ test("SQLite sidecar files are rejected with an actionable restore message", () 
     /не восстанавливается отдельно/,
   );
 });
+
+test("desktop startup reads the same months and rejects a revision change between IPC replies", async t => {
+  const root = makeTemp("klinvekt-month-read-");
+  const database = new DatabaseService(path.join(root, "synthetic.sqlite"));
+  t.after(() => { database.close(); fs.rmSync(root, {recursive:true, force:true}); });
+  const snapshot = makeSnapshot("Синтетический врач");
+  snapshot.months["2026-02"] = {note:"Эмодзи 📊 и кавычки \"внутри\"", values:[null, 0, false]};
+  database.saveSnapshot(snapshot);
+  const reference = database.loadSnapshot().months;
+  let api, beforeRead;
+  const vm = require("node:vm");
+  const main = fs.readFileSync(path.join(__dirname, "../desktop/main.cjs"), "utf8");
+  const handlers = new Map();
+  vm.runInNewContext(main.slice(main.indexOf('  ipcMain.handle("database:load-months"'),
+    main.indexOf('  ipcMain.handle("reports:prepare-year"')), {
+    ipcMain: {handle: (channel, handler) => handlers.set(channel, handler)},
+    database, ensureObject: value => value,
+  });
+  const preload = fs.readFileSync(path.join(__dirname, "../desktop/preload.cjs"), "utf8");
+  vm.runInNewContext(preload, {require: () => ({
+    contextBridge: {exposeInMainWorld(_name, value) { api = value; }},
+    ipcRenderer: {async invoke(channel, payload) {
+      beforeRead?.(payload.monthKey);
+      return handlers.get(channel)(null, payload);
+    }},
+  })});
+  const load = keys => api.loadDatabaseMonths(keys);
+  assert.deepEqual(structuredClone(await load([])),{months:{}, dataRevision:database.summary().dataRevision});
+  const received = await load(["2026-02","2026-01","2026-02","2026-03"]);
+  assert.deepEqual(structuredClone(received.months),reference);
+  assert.deepEqual(Object.keys(received.months),["2026-02","2026-01"]);
+  await assert.rejects(load(["invalid"]), /Некорректный/);
+  await assert.rejects(load(Array(25).fill("2026-01")), /Некорректный/);
+  beforeRead = key => { if (key === "2026-02") database.saveSnapshot(snapshot); };
+  await assert.rejects(load(["2026-01","2026-02"]), /изменилась во время загрузки/);
+});

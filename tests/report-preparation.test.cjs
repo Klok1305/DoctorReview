@@ -213,3 +213,51 @@ test("a desktop page fetches saved calculations and only a manual action prepare
   assert.equal(controls.get("leadershipComment").value, "Синтетический вывод руководителя");
   assert.deepEqual(preparations, ["2026", "2025"]);
 });
+
+test("manual desktop calculation reopens in memory until a changed input or a fresh session", async t => {
+  const { database, databasePath, snapshot } = databaseFixture(t);
+  const api = {readPreparedReport: ({selection}) => readPreparedReport({databasePath, selection})};
+  function session() {
+    const controls = new Map();
+    const c = context(structuredClone(snapshot), api);
+    const listeners = new Map();
+    let calculations = 0;
+    const workerContext = context();
+    class CalculationWorker {
+      postMessage(message) {
+        const m = structuredClone(message);
+        workerContext.message = m;
+        if (m.type === "start") vm.runInContext("DB=message.snapshot;clearMetricsCache()", workerContext);
+        if (m.type === "month") vm.runInContext("DB.months[message.key]=message.month", workerContext);
+        if (m.type === "calculate") {
+          calculations++;
+          const prepared = vm.runInContext("prepareReportCalculations(message.job)", workerContext);
+          this.onmessage({data: {prepared: structuredClone(prepared)}});
+        }
+      }
+      terminate() {}
+    }
+    Object.assign(c, {UI:{tab:"doctor",docId:"d0",docMonth:"2026-03"}, sortDoctorIdsAlphabetically: ids => ids,
+      crypto:webcrypto, performance, Worker:CalculationWorker, Blob, URL, setTimeout,
+      requestAnimationFrame: callback => callback(), document:{getElementById(id) {
+        if (!controls.has(id)) controls.set(id,{textContent:"synthetic source",querySelector: selector => ({
+          addEventListener: (_type, callback) => listeners.set(selector,callback),
+        })});
+        return controls.get(id);
+      }},
+    });
+    c.revision = database.summary().dataRevision;
+    vm.runInContext("desktopDataRevision=revision;desktopSnapshotNeeded=false",c);
+    const open = () => vm.runInContext("renderPreparedReport('doctor',()=>{globalThis.sales=computeMetrics(UI.docId,UI.docMonth).econ.sales;})",c);
+    return {c, open, calculate: () => listeners.get("[data-calculate-report]")(), count: () => calculations};
+  }
+  const first = session();
+  assert.equal(await first.open(),false);
+  await first.calculate();
+  assert.equal(first.c.sales,1000);
+  assert.notEqual(await first.open(),false);
+  assert.equal(first.count(),1);
+  assert.equal(await session().open(),false);
+  vm.runInContext('invalidateMetricsCache({months:["2026-03"]})',first.c);
+  assert.equal(await first.open(),false);
+});

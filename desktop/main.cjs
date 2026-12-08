@@ -1944,9 +1944,12 @@ function registerIpc() {
   });
   ipcMain.handle("database:load-months", (_event, payload) => {
     const input = ensureObject(payload, "список месяцев");
-    if (!Array.isArray(input.monthKeys) || input.monthKeys.length > 24) throw new Error("Некорректный список месяцев");
-    const selection = database.loadSnapshotSelection({ monthKeys: input.monthKeys });
-    return { months: selection ? selection.months : {}, dataRevision: database.summary().dataRevision };
+    const key = input.monthKey;
+    if (key !== null && (typeof key !== "string" || !/^\d{4}-\d{2}$/.test(key))) {
+      throw new Error("Некорректный месяц для загрузки");
+    }
+    const row = database.loadMonthJson(key);
+    return { json: row.json, dataRevision: Number(row.revision || 0) };
   });
   ipcMain.handle("reports:prepare-year", async (event, payload) => {
     localAdminActor();

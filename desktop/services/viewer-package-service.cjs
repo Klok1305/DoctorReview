@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 const fs = require("node:fs");
 const path = require("node:path");
 const zlib = require("node:zlib");
+const deriveStandaloneKey = require("node:util").promisify(crypto.pbkdf2);
 const JSZip = require("../../build/jszip.min.js");
 const { sanitizeReportHtml } = require("../../build/viewer-html-sanitizer.js");
 const { findLeadershipRecipients, validateLeadershipEntries, leadershipScopes } = require("./leadership-publication-service.cjs");
@@ -623,7 +624,7 @@ async function createViewerPackage(input, onProgress = () => {}) {
   return { buffer, manifest, sha256: sha256(buffer), estimate };
 }
 
-function encryptStandalonePayload(payload, pin, role = "doctor") {
+async function encryptStandalonePayload(payload, pin, role = "doctor") {
   const pinPattern = role === "admin" ? /^\d{6,12}$/ : /^\d{4}$/;
   if (!pinPattern.test(String(pin || ""))) {
     throw new Error(role === "admin"
@@ -632,7 +633,7 @@ function encryptStandalonePayload(payload, pin, role = "doctor") {
   }
   const salt = crypto.randomBytes(24);
   const iv = crypto.randomBytes(12);
-  const key = crypto.pbkdf2Sync(String(pin), salt, STANDALONE_KDF_PARAMS.iterations,
+  const key = await deriveStandaloneKey(String(pin), salt, STANDALONE_KDF_PARAMS.iterations,
     STANDALONE_KDF_PARAMS.keylen, STANDALONE_KDF_PARAMS.hash);
   const compressed = zlib.gzipSync(Buffer.from(JSON.stringify(payload), "utf8"), { level: 9 });
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
@@ -712,11 +713,11 @@ async function createStandaloneViewerHtml(input, onProgress = () => {}) {
 
   onProgress({ stage: "grants", completed: 0, total: doctorMap.size + 1 });
   let granted = 0;
-  for (const doctor of doctorMap.values()) {
+  async function encryptDoctor(doctor) {
     const bindings = allowedBindings(reportModel, doctor.visibleDoctorIds);
     if (!bindings.length) throw new Error(`Для врача ${doctor.displayName} нет выбранных страниц`);
     const permittedPageIds = [...new Set(bindings.map(binding => binding.pageId))];
-    const encrypted = encryptStandalonePayload({
+    const encrypted = await encryptStandalonePayload({
       format: STANDALONE_FORMAT,
       formatVersion: STANDALONE_FORMAT_VERSION,
       packageId,
@@ -728,7 +729,7 @@ async function createStandaloneViewerHtml(input, onProgress = () => {}) {
       pageKeys: Object.fromEntries(permittedPageIds.map(pageId => [pageId, pageKeys.get(pageId)])),
       ...(leadership.pages.length && leadership.recipients.has(doctor.doctorId) ? { leadershipKeys: leadership.keys } : {}),
     }, doctor.access.pinCode);
-    encryptedDoctors.push({
+    return {
       doctorId: doctor.doctorId,
       displayName: doctor.displayName,
       department: doctor.department,
@@ -739,8 +740,16 @@ async function createStandaloneViewerHtml(input, onProgress = () => {}) {
       periods: [...new Set(bindings.map(binding => binding.periodKey))].sort().reverse(),
       pageTypes: [...new Set(bindings.map(binding => binding.pageType))].sort(),
       ...encrypted,
-    });
-    onProgress({ stage: "grants", completed: ++granted, total: doctorMap.size + 1 });
+    };
+  }
+
+  const recipients = [...doctorMap.values()];
+  const batchSize = 4;
+  for (let start = 0; start < recipients.length; start += batchSize) {
+    const batch = recipients.slice(start, start + batchSize);
+    encryptedDoctors.push(...await Promise.all(batch.map(encryptDoctor)));
+    granted += batch.length;
+    onProgress({ stage: "grants", completed: granted, total: doctorMap.size + 1 });
   }
 
   const adminPageIds = [...new Set(reportModel.bindings.map(binding => binding.pageId))];
@@ -749,7 +758,7 @@ async function createStandaloneViewerHtml(input, onProgress = () => {}) {
     pinVersion: Number(credentials.admin.pinVersion),
     periods: [...new Set(reportModel.bindings.map(binding => binding.periodKey))].sort().reverse(),
     pageTypes: [...new Set(reportModel.bindings.map(binding => binding.pageType))].sort(),
-    ...encryptStandalonePayload({
+    ...await encryptStandalonePayload({
       format: STANDALONE_FORMAT,
       formatVersion: STANDALONE_FORMAT_VERSION,
       packageId,

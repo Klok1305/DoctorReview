@@ -447,6 +447,14 @@ class DatabaseService {
     return Number.isInteger(value) && value >= 0 ? value : 0;
   }
 
+  loadMonthJson(monthKey) {
+    // Read the payload and its revision in one SQLite statement, including a missing month.
+    return this.db.prepare(`
+      SELECT (SELECT data_json FROM months WHERE month_key = ?) AS json,
+             (SELECT data_json FROM app_meta WHERE key = 'dataRevision') AS revision
+    `).get(monthKey);
+  }
+
   loadSnapshotSelection({ monthKeys = null } = {}) {
     const settingsRow = this.db.prepare("SELECT data_json FROM app_settings WHERE id = 1").get();
     if (!settingsRow) return null;
