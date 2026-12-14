@@ -12292,7 +12292,7 @@ function renderDynCharts(dyn, blkId, baseHistory = null) {
     { label: "Первичка", data: val("perv"), color: "#2563eb" },
     { label: "Доля выручки от перенаправлений", data: val("cross"), color: "#16a34a" },
     { label: "Конверсия назнач.", data: val("nazConv"), color: "#db2777" },
-  ], v => fmtPct(v), v => v + "%");
+  ], v => fmtPct(v), v => v + "%", null, v => fmtPct(v, 0));
   const baseSeries = baseHistory ? baseHistory.series.map(item => ({ ...item, data: item.values })) : [
     { label: "Активная база", data: val("akb"), color: "#16a34a" },
     { label: "Потерянные", data: val("lost"), color: "#dc2626" },

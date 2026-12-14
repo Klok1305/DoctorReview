@@ -203,6 +203,22 @@ test("specialization charts January through the selected month using the 36-mont
   assert.equal(canvas.get("blkDeptDyn_base").options.plugins.title.text, annual.title);
 });
 
+test("monthly loyalty chart rounds point labels while keeping precise data and tooltips", () => {
+  const context = fixtureContext();
+  let chart;
+  context.chart = (id, config) => { if (id === "blkDyn_pct") chart = config; };
+  context.renderDynCharts({ months: ["2026-01", "2026-02", "2026-03", "2026-04"],
+    rows: [{ key: "sched", values: [66.3, 62.7, null, 0] }] }, "blkDyn");
+  const dataset = chart.data.datasets[0];
+  assert.deepEqual(dataset.data, [66.3, 62.7, null, 0]);
+  assert.equal(chart.options.plugins.tooltip.callbacks.label({ dataset, raw: dataset.data[0] }), "Загрузка расписания: 66,3%");
+  const labels = [];
+  const ctx = { save() {}, restore() {}, strokeText() {}, measureText: () => ({ width: 18 }), fillText: text => labels.push(text) };
+  chart.plugins[0].afterDatasetsDraw({ ctx, data: chart.data, width: 300, chartArea: { top: 20, bottom: 200 },
+    getSortedVisibleDatasetMetas: () => [{ index: 0, data: [50, 100, 150, 200].map(x => ({ x, y: 80 })) }] });
+  assert.deepEqual(labels, ["66%", "63%", "0%"]);
+});
+
 test("specialization publishes device revenue and a single unique monthly primary patient trend", async () => {
   const context = fixtureContext();
   vm.runInContext(`
