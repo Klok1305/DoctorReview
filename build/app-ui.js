@@ -6659,10 +6659,12 @@ async function exportCloudPublications(action) {
     const result = await DESKTOP_API.exportCloudPublication({ ...payload, action, operationId: cloudExportOperationId, fileToken: selectedFile?.token });
     if (!result.canceled) {
       cloudExportStatus = action === "publish" ? `Облако обновлено: ${result.doctors} врачей, ${result.pages} отчётов` : `Обезличенный JSON сохранён: ${result.path} · ${result.doctors} врачей, ${result.pages} отчётов`;
+      if (result.maskedAppointmentLabels) cloudExportStatus += ` · совпадения скрыты в названиях назначений (${result.maskedAppointmentLabels})`;
       toast(cloudExportStatus);
     }
   } catch (error) {
-    cloudExportStatus = error.name === "AbortError" || cloudExportCanceled ? "Выгрузка отменена" : `Не удалось сохранить JSON: ${error.message}`;
+    const message = error.message.replace(/^Error invoking remote method 'cloud-publication:export': (?:Error: )?/, "");
+    cloudExportStatus = error.name === "AbortError" || cloudExportCanceled ? "Выгрузка отменена" : `Не удалось сохранить JSON: ${message}`;
     toast(cloudExportStatus, !(error.name === "AbortError" || cloudExportCanceled));
   } finally {
     unsubscribe(); progressDialog?.close(); progressDialog?.remove();

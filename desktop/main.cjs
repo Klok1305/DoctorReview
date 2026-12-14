@@ -2331,7 +2331,8 @@ function registerIpc() {
         await fs.promises.writeFile(temporary, bundle.serialized, "utf8");
         await fs.promises.rename(temporary, file.filePath);
       } finally { await fs.promises.rm(temporary, { force: true }); cloudExportFiles.delete(String(input.fileToken)); }
-      return { canceled: false, path: file.filePath, doctors: bundle.doctors, pages: bundle.pages };
+      return { canceled: false, path: file.filePath, doctors: bundle.doctors, pages: bundle.pages,
+        maskedAppointmentLabels: bundle.maskedAppointmentLabels };
     }
     const operationId = String(input.operationId || "");
     if ([...activePublicationOperations.values()].some(operation => operation.cloudUpload)) throw new Error("Отправка в облако уже выполняется");
@@ -2343,7 +2344,7 @@ function registerIpc() {
       database.audit({ actorUserId: session.userId, action: "cloud-publication.published", targetType: "cloud",
         targetId: cloudConnectionStore.publicSettings().applicationId,
         details: { doctors: bundle.doctors, pages: bundle.pages, patientRegistryIncluded: false, rawExportsIncluded: false } });
-      return { canceled: false, ...result };
+      return { canceled: false, ...result, maskedAppointmentLabels: bundle.maskedAppointmentLabels };
     } finally { activePublicationOperations.delete(operationId); }
   });
   ipcMain.handle("mobile-publication:export-bundle", async (event, payload) => {

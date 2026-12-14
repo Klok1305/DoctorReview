@@ -50,13 +50,13 @@ async function execute() {
     const { assertCloudPatientPrivacy } = require("./cloud-privacy.cjs");
     const { leadershipPrivacyPages } = require("./leadership-publication-service.cjs");
     progress({ stage: "privacy", completed: 0, total: 1 });
-    assertCloudPatientPrivacy([...payload.pages, ...leadershipPrivacyPages(payload.leadership)], payload.privacyPatterns,
-      { doctorNames: payload.doctors.map(doctor => doctor.displayName) });
+    const maskedAppointmentLabels = assertCloudPatientPrivacy([...payload.pages, ...leadershipPrivacyPages(payload.leadership)],
+      payload.privacyPatterns, { doctorNames: payload.doctors.map(doctor => doctor.displayName), maskAppointmentLabels: true });
     progress({ stage: "cloud", completed: 0, total: 1 });
     const publication = createCloudPublication(payload);
     const serialized = JSON.stringify(publication);
     progress({ stage: "cloud", completed: 1, total: 1 });
-    return { serialized, doctors: publication.doctors.length, pages: publication.pages.length };
+    return { serialized, doctors: publication.doctors.length, pages: publication.pages.length, maskedAppointmentLabels };
   }
   if (task === "pin-transfer-encrypt" || task === "pin-transfer-decrypt") {
     const service = require("./pin-transfer-service.cjs");

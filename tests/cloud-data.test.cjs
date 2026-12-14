@@ -494,6 +494,37 @@ test("numeric cloud worker validates and serializes without including its local 
   } finally { queue.close(); }
 });
 
+test("online export masks only matching fragments of appointment tree labels and keeps all quantities", async () => {
+  const context = fixtureContext();
+  vm.runInContext(`
+    DB.months['2026-03'].naznach.d1 = {1:{items:[
+      {n:"Анализ ТЕСТ-123, проба",a:3,d:2,sq:1,ss:600,groupPath:["Лаборатория"]},
+      {n:"Контрольная позиция",a:2,d:1,sq:0,ss:0,groupPath:["Лаборатория"]}
+    ]}};
+  `, context);
+  const publication = bundle(await vm.runInContext("buildCloudPublicationPayload()", context));
+  const doctorPage = publication.pages.find(page => page.doctorId === "d1" && page.periodKey === "2026-03");
+  const appointmentTree = page => page.report.vectors.find(vector => vector.id === "v3").windows[0]
+    .sections.find(section => section.title === "Детали назначений").tree;
+  const privacyPatterns = ["ТЕСТ", "СТ-123"];
+  const queue = new BackgroundTaskQueue();
+  try {
+    const result = await queue.run("cloud-publication", { ...publication, privacyPatterns });
+    const checked = validateCloudPublication(JSON.parse(result.serialized));
+    const report = checked.pages.find(page => page.doctorId === "d1" && page.periodKey === "2026-03");
+    const original = appointmentTree(doctorPage);
+    const expected = structuredClone(original);
+    expected[0].children[0].label = "Анализ […], проба";
+    assert.deepEqual(appointmentTree(report), expected);
+    assert.equal(result.maskedAppointmentLabels, 1);
+    assert.match(original[0].children[0].label, /ТЕСТ-123/);
+    assert.doesNotMatch(result.serialized, /ТЕСТ|СТ-123/);
+
+    doctorPage.report.comments = [{ blockKey: "doctor.overview", text: "Пациент ТЕСТ" }];
+    await assert.rejects(queue.run("cloud-publication", { ...publication, privacyPatterns }), /комментарии/);
+  } finally { queue.close(); }
+});
+
 test("v3 JSON manual upload, PIN access, report rendering, catalog privacy and denied pages work over HTTP", async t => {
   const context = fixtureContext();
   vm.runInContext('DB.doctors.d2.name = "Шеин Тестовый"', context);

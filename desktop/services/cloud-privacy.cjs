@@ -3,20 +3,20 @@
 // Aho–Corasick: one pass through report text instead of one full package scan
 // per patient. This module runs only in the local packaging worker. Patient
 // patterns never become part of a publication or the server deployment.
-function assertCloudPatientPrivacy(pages, patterns = [], { doctorNames = [] } = {}) {
+function assertCloudPatientPrivacy(pages, patterns = [], { doctorNames = [], maskAppointmentLabels = false } = {}) {
   const knownDoctors = new Set(doctorNames);
-  const nodes = [{ next: new Map(), fail: 0, match: false }];
+  const nodes = [{ next: new Map(), fail: 0, matchLength: 0 }];
   for (const pattern of new Set(patterns)) {
     if (typeof pattern !== "string" || pattern.length < 4) continue;
     let state = 0;
     for (const char of pattern) {
       if (!nodes[state].next.has(char)) {
         nodes[state].next.set(char, nodes.length);
-        nodes.push({ next: new Map(), fail: 0, match: false });
+        nodes.push({ next: new Map(), fail: 0, matchLength: 0 });
       }
       state = nodes[state].next.get(char);
     }
-    nodes[state].match = true;
+    nodes[state].matchLength = pattern.length;
   }
   const queue = [...nodes[0].next.values()];
   for (let i = 0; i < queue.length; i++) {
@@ -25,20 +25,62 @@ function assertCloudPatientPrivacy(pages, patterns = [], { doctorNames = [] } = 
       let failure = nodes[current].fail;
       while (failure && !nodes[failure].next.has(char)) failure = nodes[failure].fail;
       nodes[child].fail = nodes[failure].next.get(char) || 0;
-      nodes[child].match ||= nodes[nodes[child].fail].match;
+      nodes[child].matchLength = Math.max(nodes[child].matchLength, nodes[nodes[child].fail].matchLength);
       queue.push(child);
     }
   }
   const reportTypes = { doctor: "отчёт врача", department: "отчёт отделения", specialization: "отчёт специализации",
     clinic: "отчёт клиники", leadership: "вкладка «Выводы»" };
   let location;
+  let maskedLabels = 0;
+  const nextState = (state, char) => {
+    while (state && !nodes[state].next.has(char)) state = nodes[state].fail;
+    return nodes[state].next.get(char) || 0;
+  };
+  // Imported catalog labels can contain the same fragment as a patient's name.
+  // Mask that fragment while retaining the other words and the associated counts.
+  function maskLabel(label) {
+    const matches = [];
+    let state = 0, end = 0;
+    for (const char of label) {
+      state = nextState(state, char);
+      end += char.length;
+      const length = nodes[state].matchLength;
+      if (!length) continue;
+      let start = end - length;
+      while (matches.length && start <= matches.at(-1).end) {
+        start = Math.min(start, matches.pop().start);
+      }
+      matches.push({ start, end });
+    }
+    if (!matches.length) return label;
+    let result = "", cursor = 0;
+    for (const { start, end } of matches) {
+      result += label.slice(cursor, start) + "[…]";
+      cursor = end;
+    }
+    return result + label.slice(cursor);
+  }
+  function maskTree(tree) {
+    if (!Array.isArray(tree)) return;
+    for (const item of tree) {
+      if (!item || typeof item !== "object") continue;
+      if (typeof item.label === "string") {
+        const label = maskLabel(item.label);
+        if (label !== item.label) {
+          item.label = label;
+          maskedLabels++;
+        }
+      }
+      maskTree(item.children);
+    }
+  }
   const scan = (value, section = "") => {
     if (typeof value === "string") {
       let state = 0;
       for (const char of value) {
-        while (state && !nodes[state].next.has(char)) state = nodes[state].fail;
-        state = nodes[state].next.get(char) || 0;
-        if (nodes[state].match) {
+        state = nextState(state, char);
+        if (nodes[state].matchLength) {
           const detail = section ? `, ${section}` : "";
           throw new Error(`Найдено имя или идентификатор пациента (${location}${detail}). Проверьте этот раздел перед публикацией.`);
         }
@@ -63,8 +105,17 @@ function assertCloudPatientPrivacy(pages, patterns = [], { doctorNames = [] } = 
   if (nodes.length > 1) for (const page of pages) {
     const period = /^\d{4}-\d{2}$/.test(page.periodKey) ? `, ${page.periodKey}` : "";
     location = (reportTypes[page.kind] || "отчёт") + period;
+    if (maskAppointmentLabels && page.kind === "doctor") {
+      const appointments = page.report?.vectors?.find(vector => vector.id === "v3");
+      for (const window of appointments?.windows || []) {
+        for (const section of window.sections || []) {
+          if (section.title === "Детали назначений") maskTree(section.tree);
+        }
+      }
+    }
     scan(page.report || page.html);
   }
+  return maskedLabels;
 }
 function cloudPrivacyPatterns(snapshot) {
   const patterns = new Set();
