@@ -70,8 +70,9 @@ function renderSections(sections = [], options = {}) {
       const sources = section.charts?.find(chart => chart.id === "specialization-primary-sources");
       const counts = sources?.series[0]?.values;
       const coverage = section.metrics?.find(metric => metric.label === "Врачи с данными");
+      const coverageNote = coverage?.note || (coverage && !counts?.every(Number.isFinite) ? `Данные есть у ${coverage.value} врачей.` : "");
       return `<section class="cloud-section" data-specialization-primary><h3>${esc(section.title)}</h3>${renderSectionNote(section.note, options)}
-        ${coverage && !counts?.every(Number.isFinite) ? `<p class="small muted">Данные есть у ${esc(coverage.value)} врачей.</p>` : ""}
+        ${coverageNote ? `<p class="small muted">${esc(coverageNote)}</p>` : ""}
         ${presentation.specializationPrimarySummaryHtml(section.rows || [], counts)}
         ${renderCharts(section.charts?.filter(chart => chart !== sources), {
           ...options, renderValues: chart => chart.id === "specialization-primary" ? "" : chartTable(chart),

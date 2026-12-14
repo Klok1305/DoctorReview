@@ -241,11 +241,11 @@ test("specialization publishes device revenue and a single unique monthly primar
   assert.deepEqual(deviceChart.series[0].values, [3000, null, 3000]);
   assert.deepEqual(deviceChart.series[0].pointNotes, ["3 шт.", "", "3 шт."]);
   const primary = report.vectors[4].sections.find(section => section.title === "Первичные пациенты");
-  assert.deepEqual(Object.fromEntries(primary.rows), { "Доктор Первый": "1", "Доктор Второй": "—", "Итого по специализации": "—" });
-  assert.deepEqual(primary.charts[0].series[0].values, [6, null, null]);
+  assert.deepEqual(Object.fromEntries(primary.rows), { "Доктор Первый": "1", "Доктор Второй": "0", "Итого по специализации": "1" });
+  assert.deepEqual(primary.charts[0].series[0].values, [6, null, 1]);
   assert.equal(primary.charts[0].series.length, 1);
   assert.equal(primary.charts[0].series[0].label, "Первичные пациенты");
-  assert.deepEqual(primary.charts[1].series[0].values, [null, null, null, null, null]);
+  assert.deepEqual(primary.charts[1].series[0].values, [0, 1, 0, 0, 0]);
   const january = publication.pages.find(page => page.kind === "specialization" && page.specialization === "X" && page.periodKey === "2026-01").report;
   const januaryPrimary = january.vectors[4].sections.find(section => section.title === "Первичные пациенты");
   assert.deepEqual(Array.from(januaryPrimary.charts.find(chart => chart.id === "specialization-primary-sources").series[0].values), [1, 1, 1, 1, 2]);
@@ -283,12 +283,14 @@ test("specialization publishes device revenue and a single unique monthly primar
   assert.match(summary, /<tfoot>[\s\S]*6\s000 ₽<br><small class="muted">6 шт\.[\s\S]*0 ₽<br><small class="muted">0 шт\./);
   assert.match(html, /<title>Аппарат А · Январь 2026: [^<]+ · 3 шт\.<\/title>/);
   assert.doesNotMatch(html, /Из них с 4\+ посещениями|% от первичных/);
-  assert.match(html, /Для общей разбивки нужны данные по всем врачам выборки/);
+  assert.match(html, /Данные есть у 1 из 2 врачей\. Для остальных учтено 0 первичных пациентов/);
+  assert.match(html, /data-specialization-primary-sources[\s\S]*?<svg/);
+  assert.doesNotMatch(html, /Для общей разбивки нужны данные по всем врачам выборки/);
   let adminChart;
   context.chart = (_id, config) => { adminChart = config; };
   vm.runInContext("renderSpecializationTrend(specializationActivityView('2026-03', null, 'X').primaryChart)", context);
   assert.equal(adminChart.data.datasets.length, 1);
-  assert.deepEqual(Array.from(adminChart.data.datasets[0].data), [6, null, null]);
+  assert.deepEqual(Array.from(adminChart.data.datasets[0].data), [6, null, 1]);
   adminChart.data.datasets[0].data[2] = 0;
   const drawn = [];
   const ctx = { save() {}, restore() {}, strokeText() {}, measureText: value => ({ width: value.length * 6 }),

@@ -956,7 +956,12 @@ function departmentDoctorRows(mk, departmentFilter = UI.departmentFilter) {
 
 function departmentPrimaryPatientsView(mk, departmentFilter = UI.departmentFilter) {
   const months = calendarYearMonthKeys(mk);
-  const history = months.map(month => specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, departmentFilter), []));
+  const history = months.map(month => {
+    const entry = specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, departmentFilter), []);
+    if (!entry || entry.primary.covered === entry.ids.length) return entry;
+    return { ...entry, primary: { ...entry.primary, total: null, frequent: null, share: null,
+      sourceCounts: entry.primary.sourceCounts.map(() => null) } };
+  });
   const primaryChart = mobilePublicationChart("department-primary", "Первичные пациенты по месяцам", "line", months.map(monthLabel), [
     { label: "Первичные пациенты", color: "#2563eb", values: history.map(entry => entry?.primary.total ?? null) },
     { label: "Из них с 4+ посещениями", color: "#16a34a", values: history.map(entry => entry?.primary.frequent ?? null),
@@ -1490,10 +1495,11 @@ function renderDeptNow() {
     ${deviceCharts.map(specializationTrendHtml).join("")}</div></details></div>`;
   if (activity.current) {
     const primary = activity.current.primary;
+    const coverage = specializationPrimaryCoverage(activity.current);
     const counts = rows.map(row => [doctorName(row.id), fmtNum(primary.byDoctor[row.id])]);
     counts.push([UI.deptFilter === "all" ? "Итого по выборке" : "Итого по специализации", fmtNum(primary.total)]);
     html += `<div class="card" data-specialization-primary><h2>Первичные пациенты <span class="small muted">${monthLabel(mk)}</span><span class="spacer"></span>${copyBtn("copyTable", "tblSpecPrimary")}</h2>
-      ${primary.covered < rows.length ? `<p class="small muted">Данные есть у ${primary.covered} из ${rows.length} врачей.</p>` : ""}
+      ${coverage ? `<p class="small muted">${esc(coverage)}</p>` : ""}
       ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts)}
       ${activity.primaryChart ? specializationTrendHtml(activity.primaryChart) : '<p class="small muted">Для графика нужны сопоставимые месячные отчёты «Пациенты по врачам».</p>'}
       ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE}</p>`)}</div>`;

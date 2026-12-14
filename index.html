@@ -7693,9 +7693,13 @@ function specializationActivityMonth(month, filter, subFilter, doctorIds, device
   const isCount = value => Number.isSafeInteger(value) && value >= 0;
   for (const id of ids) {
     const report = source?.[id];
-    const rows = report ? primaryPatientRows(report.patients) : null;
-    primaryByDoctor[id] = rows?.every(row => isCount(row.primary)) ? rows.filter(row => row.primary > 0).length : null;
-    for (const row of rows || []) {
+    const rows = Array.isArray(report?.patients) ? primaryPatientRows(report.patients) : null;
+    if (!rows?.every(row => isCount(row.primary))) {
+      primaryByDoctor[id] = null;
+      continue;
+    }
+    primaryByDoctor[id] = rows.filter(row => row.primary > 0).length;
+    for (const row of rows) {
       const entry = patients.get(row.key) || { primary: false, visits: 0 };
       entry.primary ||= row.primary > 0;
       if (row.primary > 0 && (row.source || row.sourceConflict)) {
@@ -7708,7 +7712,7 @@ function specializationActivityMonth(month, filter, subFilter, doctorIds, device
   }
   const primary = [...patients.values()].filter(patient => patient.primary);
   const covered = ids.filter(id => primaryByDoctor[id] != null).length;
-  const primaryTotal = covered === ids.length ? primary.length : null;
+  const primaryTotal = covered > 0 ? primary.length : null;
   const sourceCounts = Array(5).fill(primaryTotal == null ? null : 0);
   if (primaryTotal != null) for (const patient of primary) sourceCounts[patient.sourceCategory ?? 4]++;
   const frequent = primaryTotal != null && primary.every(patient => patient.visits != null)
@@ -8904,10 +8908,22 @@ const SPECIALIZATION_DEVICE_TITLE = "Загрузка аппаратов";
 const SPECIALIZATION_DEVICE_NOTE = "Доля рассчитана от собственной выручки. Аппараты берутся из настроек специализации.";
 const SPECIALIZATION_PRIMARY_NOTE = "Из отчёта «Пациенты по врачам». В итоге пациент учитывается один раз по ФИО.";
 
+function specializationPrimaryCoverage({ primary, ids }) {
+  if (!primary.covered) return "За этот месяц нет данных о первичных пациентах.";
+  if (primary.covered === ids.length) return "";
+  return `Данные есть у ${primary.covered} из ${ids.length} врачей. Для остальных учтено 0 первичных пациентов.`;
+}
+
 function specializationActivityView(month, profile, filter, subFilter = "all", ids = null) {
   const names = specializationDeviceNames(profile);
   const months = calendarYearMonthKeys(month);
-  const history = months.map(key => specializationActivityMonth(key, filter, subFilter, ids, names));
+  const history = months.map(key => {
+    const entry = specializationActivityMonth(key, filter, subFilter, ids, names);
+    if (!entry?.primary.covered || entry.primary.covered === entry.ids.length) return entry;
+    // The department view shares this cache and still distinguishes missing reports from zero.
+    const byDoctor = Object.fromEntries(entry.ids.map(id => [id, entry.primary.byDoctor[id] ?? 0]));
+    return { ...entry, primary: { ...entry.primary, byDoctor } };
+  });
   const current = history.at(-1);
   const labels = months.map(monthLabel);
   const deviceSeries = names.map((name, index) => ({
@@ -8953,7 +8969,7 @@ function cloudSpecializationActivitySections(activity) {
     title: "Первичные пациенты", note: SPECIALIZATION_PRIMARY_NOTE,
     columns: ["Врач", "Первичных за месяц"],
     rows: [...ids.map(id => [doctorName(id), fmtNum(primary.byDoctor[id])]), ["Итого по специализации", fmtNum(primary.total)]],
-    metrics: [mobilePublicationMetric("Врачи с данными", `${primary.covered} из ${ids.length}`)],
+    metrics: [mobilePublicationMetric("Врачи с данными", `${primary.covered} из ${ids.length}`, specializationPrimaryCoverage(current))],
     charts: [...(primaryChart ? [primaryChart] : []), {
       id: "specialization-primary-sources", title: "Источники первичных пациентов", type: "donut", unit: "чел.",
       labels: sourceGroups.map(group => group.label),
@@ -10437,7 +10453,12 @@ function departmentDoctorRows(mk, departmentFilter = UI.departmentFilter) {
 
 function departmentPrimaryPatientsView(mk, departmentFilter = UI.departmentFilter) {
   const months = calendarYearMonthKeys(mk);
-  const history = months.map(month => specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, departmentFilter), []));
+  const history = months.map(month => {
+    const entry = specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, departmentFilter), []);
+    if (!entry || entry.primary.covered === entry.ids.length) return entry;
+    return { ...entry, primary: { ...entry.primary, total: null, frequent: null, share: null,
+      sourceCounts: entry.primary.sourceCounts.map(() => null) } };
+  });
   const primaryChart = mobilePublicationChart("department-primary", "Первичные пациенты по месяцам", "line", months.map(monthLabel), [
     { label: "Первичные пациенты", color: "#2563eb", values: history.map(entry => entry?.primary.total ?? null) },
     { label: "Из них с 4+ посещениями", color: "#16a34a", values: history.map(entry => entry?.primary.frequent ?? null),
@@ -10971,10 +10992,11 @@ function renderDeptNow() {
     ${deviceCharts.map(specializationTrendHtml).join("")}</div></details></div>`;
   if (activity.current) {
     const primary = activity.current.primary;
+    const coverage = specializationPrimaryCoverage(activity.current);
     const counts = rows.map(row => [doctorName(row.id), fmtNum(primary.byDoctor[row.id])]);
     counts.push([UI.deptFilter === "all" ? "Итого по выборке" : "Итого по специализации", fmtNum(primary.total)]);
     html += `<div class="card" data-specialization-primary><h2>Первичные пациенты <span class="small muted">${monthLabel(mk)}</span><span class="spacer"></span>${copyBtn("copyTable", "tblSpecPrimary")}</h2>
-      ${primary.covered < rows.length ? `<p class="small muted">Данные есть у ${primary.covered} из ${rows.length} врачей.</p>` : ""}
+      ${coverage ? `<p class="small muted">${esc(coverage)}</p>` : ""}
       ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts)}
       ${activity.primaryChart ? specializationTrendHtml(activity.primaryChart) : '<p class="small muted">Для графика нужны сопоставимые месячные отчёты «Пациенты по врачам».</p>'}
       ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE}</p>`)}</div>`;

@@ -134,10 +134,22 @@ const SPECIALIZATION_DEVICE_TITLE = "Загрузка аппаратов";
 const SPECIALIZATION_DEVICE_NOTE = "Доля рассчитана от собственной выручки. Аппараты берутся из настроек специализации.";
 const SPECIALIZATION_PRIMARY_NOTE = "Из отчёта «Пациенты по врачам». В итоге пациент учитывается один раз по ФИО.";
 
+function specializationPrimaryCoverage({ primary, ids }) {
+  if (!primary.covered) return "За этот месяц нет данных о первичных пациентах.";
+  if (primary.covered === ids.length) return "";
+  return `Данные есть у ${primary.covered} из ${ids.length} врачей. Для остальных учтено 0 первичных пациентов.`;
+}
+
 function specializationActivityView(month, profile, filter, subFilter = "all", ids = null) {
   const names = specializationDeviceNames(profile);
   const months = calendarYearMonthKeys(month);
-  const history = months.map(key => specializationActivityMonth(key, filter, subFilter, ids, names));
+  const history = months.map(key => {
+    const entry = specializationActivityMonth(key, filter, subFilter, ids, names);
+    if (!entry?.primary.covered || entry.primary.covered === entry.ids.length) return entry;
+    // The department view shares this cache and still distinguishes missing reports from zero.
+    const byDoctor = Object.fromEntries(entry.ids.map(id => [id, entry.primary.byDoctor[id] ?? 0]));
+    return { ...entry, primary: { ...entry.primary, byDoctor } };
+  });
   const current = history.at(-1);
   const labels = months.map(monthLabel);
   const deviceSeries = names.map((name, index) => ({
@@ -183,7 +195,7 @@ function cloudSpecializationActivitySections(activity) {
     title: "Первичные пациенты", note: SPECIALIZATION_PRIMARY_NOTE,
     columns: ["Врач", "Первичных за месяц"],
     rows: [...ids.map(id => [doctorName(id), fmtNum(primary.byDoctor[id])]), ["Итого по специализации", fmtNum(primary.total)]],
-    metrics: [mobilePublicationMetric("Врачи с данными", `${primary.covered} из ${ids.length}`)],
+    metrics: [mobilePublicationMetric("Врачи с данными", `${primary.covered} из ${ids.length}`, specializationPrimaryCoverage(current))],
     charts: [...(primaryChart ? [primaryChart] : []), {
       id: "specialization-primary-sources", title: "Источники первичных пациентов", type: "donut", unit: "чел.",
       labels: sourceGroups.map(group => group.label),

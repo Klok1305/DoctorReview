@@ -328,6 +328,44 @@ test("department primary block deduplicates patients, respects departments and u
   assert.equal(vm.runInContext("departmentPrimaryPatientsView('2026-03','all').current.primary.total", c), 1);
 });
 
+test("specializations count missing doctors as zero, deduplicate available patients and leave absent months blank", () => {
+  const c = context(); departmentPrimaryFixture(c);
+  vm.runInContext(`
+    delete DB.months['2026-03'].primaryPatients.perDoc.d3;
+    DB.months['2026-04'].primaryPatients = {};
+    specializationCalculations = prepareSpecializationCalculations('2026');
+  `, c);
+  const view = plain(vm.runInContext("specializationActivityView('2026-03', null, 'all')", c));
+  assert.deepEqual(view.current.primary.byDoctor, { d1: 1, d2: 2, d3: 0 });
+  assert.equal(view.current.primary.covered, 2);
+  assert.equal(view.current.primary.total, 2);
+  assert.deepEqual(view.current.primary.sourceCounts, [1, 1, 0, 0, 0]);
+  assert.deepEqual(view.primaryChart.series[0].values, [4, null, 2]);
+  const april = plain(vm.runInContext("specializationActivityView('2026-04', null, 'all')", c));
+  assert.equal(april.current.primary.total, null);
+  assert.deepEqual(april.primaryChart.series[0].values, [4, null, 2, null]);
+  assert.deepEqual(april.current.primary.sourceCounts, [null, null, null, null, null]);
+  const department = plain(vm.runInContext("departmentPrimaryPatientsView('2026-03','all')", c));
+  assert.equal(department.current.primary.total, null);
+  assert.equal(department.current.primary.byDoctor.d3, null);
+});
+
+test("a missing or invalid doctor does not hide a valid zero or contribute unverified patients", () => {
+  const c = context(); departmentPrimaryFixture(c);
+  vm.runInContext(`
+    DB.months['2026-03'].primaryPatients.perDoc = {
+      d1: { patients: [] },
+      d2: { patients: [p('Пациент'), p('Ошибка', 1, '', null)] }
+    };
+  `, c);
+  const view = plain(vm.runInContext("specializationActivityView('2026-03', null, 'all')", c));
+  assert.deepEqual(view.current.primary.byDoctor, { d1: 0, d2: 0, d3: 0 });
+  assert.equal(view.current.primary.covered, 1);
+  assert.equal(view.current.primary.total, 0);
+  assert.deepEqual(view.current.primary.sourceCounts, [0, 0, 0, 0, 0]);
+  assert.equal(view.primaryChart.series[0].values.at(-1), 0);
+});
+
 test("department primary block distinguishes missing, invalid and empty reports", () => {
   const c = context(); departmentPrimaryFixture(c);
   vm.runInContext("delete DB.months['2026-03'].primaryPatients.perDoc.d2;", c);

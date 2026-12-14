@@ -1751,9 +1751,13 @@ function specializationActivityMonth(month, filter, subFilter, doctorIds, device
   const isCount = value => Number.isSafeInteger(value) && value >= 0;
   for (const id of ids) {
     const report = source?.[id];
-    const rows = report ? primaryPatientRows(report.patients) : null;
-    primaryByDoctor[id] = rows?.every(row => isCount(row.primary)) ? rows.filter(row => row.primary > 0).length : null;
-    for (const row of rows || []) {
+    const rows = Array.isArray(report?.patients) ? primaryPatientRows(report.patients) : null;
+    if (!rows?.every(row => isCount(row.primary))) {
+      primaryByDoctor[id] = null;
+      continue;
+    }
+    primaryByDoctor[id] = rows.filter(row => row.primary > 0).length;
+    for (const row of rows) {
       const entry = patients.get(row.key) || { primary: false, visits: 0 };
       entry.primary ||= row.primary > 0;
       if (row.primary > 0 && (row.source || row.sourceConflict)) {
@@ -1766,7 +1770,7 @@ function specializationActivityMonth(month, filter, subFilter, doctorIds, device
   }
   const primary = [...patients.values()].filter(patient => patient.primary);
   const covered = ids.filter(id => primaryByDoctor[id] != null).length;
-  const primaryTotal = covered === ids.length ? primary.length : null;
+  const primaryTotal = covered > 0 ? primary.length : null;
   const sourceCounts = Array(5).fill(primaryTotal == null ? null : 0);
   if (primaryTotal != null) for (const patient of primary) sourceCounts[patient.sourceCategory ?? 4]++;
   const frequent = primaryTotal != null && primary.every(patient => patient.visits != null)
