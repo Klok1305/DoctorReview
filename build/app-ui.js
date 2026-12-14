@@ -1204,12 +1204,75 @@ function specializationInterdisciplinaryHtml(rows, mk, specializationName, optio
 }
 
 function renderDept() { return renderPreparedReport("dept", renderDeptNow); }
+const COSMETOLOGY_DEVICE_PLANS = new Map([
+  ["альтера", 200000], ["ультраформер", 100000], ["хармони", 500000],
+  ["bbl", 500000], ["кутера", 500000], ["дека", 100000], ["дека/эрайзер", 100000],
+]);
+function devicePlanKey(name) {
+  return name.trim().toLowerCase().replace(/\s*\/\s*/g, "/");
+}
+function devicePlanProfile(name) {
+  // The department and the specialization shown in the report can share a name.
+  if (departmentForSpecialization(name) && DB.settings.depts[name]) return DB.settings.depts[name];
+  return DB.settings.departmentProfiles[name];
+}
+function deviceRevenuePlan(profileName, profile, name) {
+  const key = devicePlanKey(name);
+  const saved = profile?.expertise?.revenuePlans;
+  // An explicitly cleared plan must stay off even if the device has a default.
+  if (saved && Object.hasOwn(saved, key)) {
+    const plan = saved[key];
+    return Number.isSafeInteger(plan?.amount) && plan.amount > 0 ? plan : null;
+  }
+  const amount = profileName === "Косметология" && COSMETOLOGY_DEVICE_PLANS.get(key);
+  return amount ? { amount, preliminary: key.startsWith("дека") } : null;
+}
+function devicePlanLabel(plan) {
+  return `Минимальный план ${fmtMoney(plan.amount)} в месяц${plan.preliminary ? " · предварительно" : ""}`;
+}
+function devicePlanLine(plan) {
+  return {
+    id: "devicePlanLine",
+    beforeDatasetsDraw({ ctx, chartArea, scales }) {
+      const y = scales.y.getPixelForValue(plan.amount);
+      ctx.save();
+      ctx.strokeStyle = "#dc2626";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(chartArea.left, y);
+      ctx.lineTo(chartArea.right, y);
+      ctx.stroke();
+      ctx.fillStyle = "#b91c1c";
+      ctx.font = '600 13px "Segoe UI", sans-serif';
+      ctx.textAlign = "right";
+      ctx.textBaseline = "middle";
+      const label = devicePlanLabel(plan);
+      ctx.fillText(label, chartArea.right, 12);
+      ctx.fillRect(chartArea.right - ctx.measureText(label).width - 32, 11, 24, 2);
+      ctx.restore();
+    },
+  };
+}
+function deviceRevenueComparison(charts) {
+  if (charts.length < 2) return null;
+  return {
+    id: "specialization-devices-comparison", title: "Выручка по аппаратам, ₽", comparison: true,
+    labels: charts[0].labels, unit: "₽",
+    series: charts.map(chart => {
+      const { label, values, color } = chart.series[0];
+      return { label, values, color };
+    }),
+  };
+}
+
 function specializationTrendHtml(spec) {
   const id = `chart-${spec.id}`;
   const device = spec.id.startsWith("specialization-devices-");
   const heading = `<h3 class="section-title">${esc(spec.title)} ${copyBtn("copyChart", id, "PNG")}</h3>`;
-  const canvas = `<div class="chart-box"${device ? ` style="--device-chart-min:${100 + spec.labels.length * 70}px"` : ""}><canvas id="${id}" aria-label="${esc(spec.title)}"></canvas></div>`;
+  const label = spec.plan ? `${spec.title}. ${devicePlanLabel(spec.plan)}` : spec.title;
+  const canvas = `<div class="chart-box${spec.comparison ? " tall" : ""}"${device ? ` style="--device-chart-min:${Math.max(520, 100 + spec.labels.length * 70)}px"` : ""}><canvas id="${id}" aria-label="${esc(label)}"></canvas></div>`;
   if (!device) return heading + canvas;
+  if (spec.comparison) return `<section class="device-history-chart" data-device-comparison>${heading}<div class="device-history-scroll">${canvas}</div></section>`;
   return `<section class="device-history-chart" data-device-history-chart>${heading}<div class="device-history-scroll">${canvas}</div>
     <details ${collapsibleListAttrs(`values-${spec.id}`, false)}><summary class="collapsible-list-summary"><span>Точные значения по месяцам</span><span class="collapse-hint"></span></summary>
     <div class="collapsible-list-body">${globalThis.klinvektReportPresentation.deviceHistoryTableHtml([spec])}</div></details></section>`;
@@ -1218,25 +1281,30 @@ function specializationTrendHtml(spec) {
 function renderSpecializationTrend(spec) {
   const format = spec.unit === "₽" ? fmtMoney : fmtNum;
   const device = spec.id.startsWith("specialization-devices-");
+  const individual = device && !spec.comparison;
+  const plugins = device ? [] : [trendValueLabels(format, true)];
+  if (spec.plan) plugins.push(devicePlanLine(spec.plan));
   chart(`chart-${spec.id}`, {
     type: "line",
-    plugins: device ? [] : [trendValueLabels(format, true)],
+    plugins,
     data: { labels: spec.labels, datasets: spec.series.map(series => ({
       label: series.label, data: series.values, pointNotes: series.pointNotes,
       borderColor: series.color, backgroundColor: series.color, pointRadius: 3, borderWidth: 2, spanGaps: false,
     })) },
-    options: { maintainAspectRatio: false, interaction: { mode: "nearest", intersect: false },
-      layout: { padding: device ? { top: 34, left: 12, right: 36 } : { top: 20, left: 18, right: 28, bottom: 12 } },
+    options: { maintainAspectRatio: false, interaction: { mode: spec.comparison ? "index" : "nearest", intersect: false },
+      layout: { padding: individual ? { top: spec.plan ? 56 : 34, left: 12, right: 36 } : { top: 20, left: 18, right: 28, bottom: 12 } },
       scales: {
         ...(device ? { x: { offset: true, ticks: { autoSkip: false, maxRotation: 0,
           callback: index => spec.labels[index].replace(/^(\S{3})\S* \d{2}(\d{2})$/, "$1 $2") } } } : {}),
-        y: { beginAtZero: true, ticks: { precision: spec.unit === "чел." ? 0 : undefined,
+        y: { beginAtZero: true, suggestedMax: spec.plan ? spec.plan.amount * 1.05 : undefined, ticks: { precision: spec.unit === "чел." ? 0 : undefined,
           callback: value => spec.unit === "₽" ? fmtMoney(value) : fmtNum(value) } },
       },
-      plugins: { legend: device ? { display: false } : { position: "bottom" },
-        datalabels: device ? {
+      plugins: { legend: individual ? { display: false } : { position: "bottom",
+        labels: spec.comparison ? { usePointStyle: true, boxWidth: 9, boxHeight: 9, padding: 18 } : {} },
+        datalabels: individual ? {
           display: context => Number.isFinite(context.dataset.data[context.dataIndex]),
           align: "top", offset: 4, color: "#263444",
+          backgroundColor: spec.plan ? "rgba(255,255,255,0.9)" : null, borderRadius: 3,
           font: { size: 10, lineHeight: 1.15 }, textAlign: "center",
           formatter: (value, context) => [format(value), context.dataset.pointNotes?.[context.dataIndex]].filter(Boolean),
         } : false,
@@ -1357,26 +1425,35 @@ function renderDeptNow() {
   html += lb("🤝 Наивысшая доля выручки от перенаправлений", r => r.cross.crossShare, fmtPct);
   html += "</div>";
 
-  const activity = specializationActivityView(mk, UI.deptFilter === "all" ? null : deptProfile(UI.deptFilter), UI.deptFilter, UI.subFilter);
+  const deviceProfile = UI.deptFilter === "all" ? null : deptProfile(UI.deptFilter);
+  const activity = specializationActivityView(mk, deviceProfile, UI.deptFilter, UI.subFilter);
   const presentation = globalThis.klinvektReportPresentation;
   const deviceActivity = activity.current?.devices;
   const deviceCharts = presentation.splitDeviceHistoryCharts(activity.deviceCharts);
+  if (deviceCharts.length) {
+    const planProfile = devicePlanProfile(UI.deptFilter);
+    for (const spec of deviceCharts) spec.plan = deviceRevenuePlan(UI.deptFilter, planProfile, spec.title);
+  }
+  const comparison = deviceRevenueComparison(deviceCharts);
   // Тепловая карта аппаратов и услуг по специалистам выбранной специализации.
   if (UI.deptFilter !== "all") {
-    const fProfile = deptProfile(UI.deptFilter);
+    const fProfile = deviceProfile;
     const devs = (fProfile.expertise.items || []).map(d => d.name);
     const withVy = rows.filter(x => x.r.product);
     if (devs.length && withVy.length && fProfile.expertise.mode !== "none") {
       let maxQ = 1;
       if (!deviceActivity) for (const x of withVy) for (const dv of devs) maxQ = Math.max(maxQ, x.r.product.expert[dv]?.q ?? 0);
       const { deviceHeatMaxima, deviceHeatCellHtml, deviceHeatLegendHtml } = presentation;
-      const maxima = deviceActivity ? deviceHeatMaxima(Object.values(deviceActivity.byDoctor).flat()) : null;
+      const maxima = deviceActivity ? new Map(devs.map(name => [
+        name, deviceHeatMaxima(withVy.map(x => x.r.product.expert[name] || {})),
+      ])) : null;
       const deviceRevenue = deviceActivity ? deviceActivity.items.reduce((sum, item) => sum + item.s, 0) : null;
       const deviceShare = totalSales > 0 && deviceRevenue != null ? deviceRevenue / totalSales * 100 : null;
       const deviceHeading = deviceActivity ? "за месяц, шт. и ₽" : "за месяц, шт.";
-      html += `<div class="card"${deviceActivity ? " data-specialization-device-month" : ""}><h2>🔥 Тепловая карта: ${esc(fProfile.expertise.title)} <span class="small muted">(${deviceHeading})</span> <span class="spacer"></span>${copyBtn("copyTable", "tblHeat")}</h2>
-        ${deviceActivity ? `<p><b>Выручка по всем аппаратам</b> · ${fmtMoney(deviceRevenue)} <span class="small muted">· общая доля ${fmtPct(deviceShare)}</span></p>${deviceHeatLegendHtml()}` : ""}
-        <div class="heatmap-scroll"><table class="data heatmap-table" id="tblHeat" style="--heat-table-min:${300 + devs.length * 150}px"><colgroup><col class="heatmap-specialist-col">${devs.map(() => '<col class="heatmap-focus-col">').join("")}<col class="heatmap-total-col">${deviceActivity ? '<col class="heatmap-focus-col">' : ""}</colgroup><tr><th>Специалист</th>` + devs.map(d => `<th class="num heatmap-focus-heading">${esc(d)}</th>`).join("") + `<th class="num">Итого</th>${deviceActivity ? '<th class="num">Доля от выручки</th>' : ""}</tr>`;
+      const tableMin = deviceActivity ? 396 + devs.length * 108 : 300 + devs.length * 150;
+      html += `<div class="card${deviceActivity ? " device-heatmap" : ""}"${deviceActivity ? " data-specialization-device-month" : ""}><h2>🔥 Тепловая карта: ${esc(fProfile.expertise.title)} <span class="small muted">(${deviceHeading})</span> <span class="spacer"></span>${copyBtn("copyTable", "tblHeat")}</h2>
+        ${deviceActivity ? `<p><b>Выручка по всем аппаратам</b> · ${fmtMoney(deviceRevenue)} <span class="small muted">· общая доля ${fmtPct(deviceShare)}</span></p>${deviceHeatLegendHtml("Чем темнее цвет, тем выше показатель в своём столбце.")}` : ""}
+        <div class="heatmap-scroll"><table class="data heatmap-table" id="tblHeat" style="--heat-table-min:${tableMin}px"><colgroup><col class="heatmap-specialist-col">${devs.map(() => '<col class="heatmap-focus-col">').join("")}<col class="heatmap-total-col">${deviceActivity ? '<col class="heatmap-share-col">' : ""}</colgroup><tr><th>Специалист</th>` + devs.map(d => `<th class="num heatmap-focus-heading">${esc(d)}</th>`).join("") + `<th class="num">Итого</th>${deviceActivity ? '<th class="num">Доля от выручки</th>' : ""}</tr>`;
       const devTotals = {};
       for (const x of withVy) {
         let rowTotal = 0;
@@ -1387,7 +1464,7 @@ function renderDeptNow() {
           devTotals[dv] = (devTotals[dv] || 0) + q;
           const alpha = q ? 0.15 + 0.7 * (q / maxQ) : 0;
           html += `<td class="num heatmap-focus-cell">${deviceActivity
-            ? `<div class="heat-cell device-heat-holder">${deviceHeatCellHtml({ q, s: x.r.product.expert[dv]?.s ?? 0 }, maxima)}</div>`
+            ? `<div class="heat-cell device-heat-holder">${deviceHeatCellHtml({ q, s: x.r.product.expert[dv]?.s ?? 0 }, maxima.get(dv), "tiles")}</div>`
             : `<div class="heat-cell" style="background:rgba(37,99,235,${alpha.toFixed(2)});color:${alpha > 0.5 ? "#fff" : "inherit"}">${q || "·"}</div>`}</td>`;
         }
         const doctorRevenue = deviceActivity?.byDoctor[x.id]?.reduce((sum, item) => sum + item.s, 0);
@@ -1405,7 +1482,9 @@ function renderDeptNow() {
 
   if (deviceCharts.length) html += `<div class="card"><details ${collapsibleListAttrs("specializationDeviceHistory", false)} data-specialization-device-history>
     <summary class="collapsible-list-summary"><span>${SPECIALIZATION_DEVICE_TITLE}</span><span class="collapse-hint"></span></summary>
-    <div class="collapsible-list-body"><p class="small muted">Выручка и количество процедур по месяцам с начала года.</p>
+    <div class="collapsible-list-body"><div class="toolbar"><span class="small muted">Выручка и количество процедур по месяцам с начала года.</span>
+      <span class="spacer"></span><button type="button" class="btn no-print" onclick="openDevicePlanSettings()">Настроить планы</button></div>
+    ${comparison ? specializationTrendHtml(comparison) : ""}
     <details ${collapsibleListAttrs("specializationDeviceTotals", false)} data-device-history-summary><summary class="collapsible-list-summary"><span>Точные значения по месяцам · все аппараты</span><span class="collapse-hint"></span></summary>
     <div class="collapsible-list-body">${globalThis.klinvektReportPresentation.deviceHistoryTableHtml(deviceCharts)}</div></details>
     ${deviceCharts.map(specializationTrendHtml).join("")}</div></details></div>`;
@@ -1467,6 +1546,7 @@ function renderDeptNow() {
 
   document.getElementById("deptBody").innerHTML = html;
   renderCompare(mk, rows);
+  if (comparison) renderSpecializationTrend(comparison);
   deviceCharts.forEach(renderSpecializationTrend);
   if (activity.primaryChart) renderSpecializationTrend(activity.primaryChart);
   if (deptDyn) renderDynCharts(deptDyn, "blkDeptDyn", baseHistory);
@@ -6682,6 +6762,50 @@ async function setAllViewerDoctorsActive(active) {
   }
 }
 
+function openDevicePlanSettings() {
+  const parent = departmentForSpecialization(UI.deptFilter);
+  UI.setDepartment = parent || UI.deptFilter;
+  UI.setSpecialization = parent ? UI.deptFilter : "";
+  switchTab("settings");
+  setPageBlockOpen("settings.devicePlans", true);
+  document.getElementById("devicePlanSettings")?.scrollIntoView({ block: "center" });
+}
+
+function devicePlanSettingsHtml(name) {
+  const profile = devicePlanProfile(name);
+  const devices = specializationDeviceNames(profile);
+  if (!devices.length) return "";
+  const rows = devices.map((device, i) => {
+    const plan = deviceRevenuePlan(name, profile, device);
+    return `<tr><th scope="row"><label for="devicePlan-${i}">${esc(device)}</label></th>
+      <td><input id="devicePlan-${i}" data-device-plan="${esc(device)}" type="number" min="1" step="1" placeholder="Без плана" value="${plan?.amount ?? ""}"></td>
+      <td><input type="checkbox" aria-label="${esc(device)} — предварительно" ${plan?.preliminary ? "checked" : ""}></td></tr>`;
+  }).join("");
+  return `${pageBlockStart("settings.devicePlans", `Планы выручки по аппаратам · ${esc(name)}`, { id: "devicePlanSettings", defaultOpen: false })}
+    <p class="small muted">Красная линия на графике показывает план для каждого месяца. Оставьте сумму пустой, чтобы убрать линию.</p>
+    <table class="data"><thead><tr><th>Аппарат</th><th>План, ₽ в месяц</th><th>Предварительно</th></tr></thead><tbody>${rows}</tbody></table>
+    <button class="btn primary" type="button" onclick="saveDevicePlans()">Сохранить планы</button>
+  </div></details>`;
+}
+
+async function saveDevicePlans() {
+  const profile = devicePlanProfile(curSetDept());
+  const plans = Object.create(null);
+  for (const input of document.querySelectorAll("#devicePlanSettings [data-device-plan]")) {
+    const amount = input.valueAsNumber;
+    if (!input.checkValidity() || (input.value && !Number.isSafeInteger(amount))) {
+      input.focus();
+      toast(`Укажите план в целых рублях больше нуля или очистите поле «${input.dataset.devicePlan}»`, true);
+      return;
+    }
+    const preliminary = input.closest("tr").querySelector('input[type="checkbox"]').checked;
+    plans[devicePlanKey(input.dataset.devicePlan)] = input.value ? { amount, preliminary } : null;
+  }
+  profile.expertise.revenuePlans = plans;
+  if (await saveLocal({ settings: true })) toast("Планы по аппаратам сохранены");
+  else toast("Не удалось сохранить планы по аппаратам", true);
+}
+
 function renderSettings() {
   rememberPageBlocks(document.getElementById("page-settings"));
   const settingsBody = document.getElementById("settingsBody");
@@ -6847,6 +6971,8 @@ function renderSettings() {
     html += "</table></div>";
   }
   html += `</div></details>`;
+
+  html += devicePlanSettingsHtml(dn);
 
   /* --- 3. Фокусы междисциплинарного подхода (Вектор 3) --- */
   const crossFocus = p.crossFocus || { title: "Фокусы междисциплинарного подхода", items: [] };

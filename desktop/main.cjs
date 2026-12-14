@@ -759,11 +759,13 @@ function createWindow() {
                 && !deviceMonth.querySelector('[data-device-month-card]');
               const doctorDeviceCell = [...deviceMonth.querySelectorAll('.heatmap-focus-cell .device-heat-cell')]
                 .find(cell => cell.textContent.includes(fmtMoney(1000)));
-              const deviceBars = [...doctorDeviceCell.querySelectorAll('.device-heat-fill')];
-              if (deviceBars.map(bar => bar.style.width).join('|') !== '8.33%|8.33%'
-                || deviceBars.some(bar => getComputedStyle(bar).height !== '5px')
-                || getComputedStyle(doctorDeviceCell).fontWeight !== '400'
-                || getComputedStyle(doctorDeviceCell).fontSize !== '11px') throw Error('Invalid monthly device bars or typography');
+              const deviceTiles = [...doctorDeviceCell.querySelectorAll('[data-heat]')];
+              if (deviceTiles.map(tile => tile.dataset.heat).join('|') !== '1|1'
+                || deviceMonth.querySelectorAll('[data-heat="5"]').length !== 4
+                || deviceTiles.some(tile => tile.clientHeight < 24 || tile.scrollWidth > tile.clientWidth
+                  || !tile.innerText.trim() || getComputedStyle(tile).backgroundColor === 'rgba(0, 0, 0, 0)')
+                || getComputedStyle(deviceTiles[0]).backgroundColor === getComputedStyle(deviceTiles[1]).backgroundColor
+                || parseFloat(getComputedStyle(doctorDeviceCell).fontSize) < 13) throw Error('Invalid monthly device tiles or typography');
               const deviceHistory = document.querySelector('[data-specialization-device-history]');
               if (!deviceHistory || deviceHistory.open
                 || [...deviceMonth.querySelectorAll('.heatmap-focus-heading')].map(cell => cell.textContent).join('|') !== 'ЭхоКГ|Велоэргометрия'

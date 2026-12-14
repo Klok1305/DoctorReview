@@ -936,7 +936,7 @@ label.fld > span { display: block; color: var(--muted); margin-bottom: 3px; }
   border-radius: 5px;
 }
 .device-month-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 285px), 1fr)); align-items: start; gap: 10px; }
-.heat-cell.device-heat-holder { padding: 1px 0; }
+.heat-cell.device-heat-holder { padding: 0; }
 .device-month-card { min-width: 0; border: 1px solid var(--line); border-radius: 10px; background: #fff; padding: 10px; }
 .device-month-card > header { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 5px 12px; }
 .device-month-card > header > h3 { margin: 0; overflow-wrap: anywhere; }
@@ -970,6 +970,54 @@ label.fld > span { display: block; color: var(--muted); margin-bottom: 3px; }
 .device-heat-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 5px 0; color: var(--muted); font-size: 11px; }
 .device-heat-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .device-heat-legend span::before { content: ""; width: 13px; height: 5px; border-radius: 3px; background: var(--device-heat-color); print-color-adjust: exact; }
+
+/* Monthly device matrix. Keep the two measures on independent colour scales. */
+.device-heatmap .device-heat-legend {
+  align-items: center;
+  margin: 12px 0 8px;
+  font-size: 12px;
+  color: #526075;
+}
+.device-heatmap .device-heat-legend span { font-weight: 600; color: var(--ink); }
+.device-heatmap .device-heat-legend span::before { width: 16px; height: 12px; }
+.device-heatmap .heatmap-specialist-col { width: 200px; }
+.device-heatmap .heatmap-focus-col { width: auto; }
+.device-heatmap .heatmap-total-col { width: 110px; }
+.device-heatmap .heatmap-share-col { width: 86px; }
+.device-heatmap .heatmap-table .num {
+  text-align: center;
+  white-space: normal;
+  padding: 5px 4px;
+}
+.device-heatmap .heatmap-table tr:last-child td {
+  background: #f5f8fc;
+  border-top: 2px solid var(--line);
+}
+.device-heatmap .device-heat-cell {
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 24px;
+  gap: 4px;
+}
+.device-heat-holder .device-heat-line {
+  border-radius: 6px;
+  print-color-adjust: exact;
+}
+.device-heat-holder .device-heat-q { color: #12387d; }
+.device-heat-holder .device-heat-s { color: #064e46; }
+.device-heat-q[data-heat="1"] { background: #e6efff; }
+.device-heat-q[data-heat="2"] { background: #c4dcff; }
+.device-heat-q[data-heat="3"] { background: #91bfff; }
+.device-heat-q[data-heat="4"] { background: #3467cf; color: white; }
+.device-heat-q[data-heat="5"] { background: #194bab; color: white; }
+.device-heat-s[data-heat="1"] { background: #def7f1; }
+.device-heat-s[data-heat="2"] { background: #adebde; }
+.device-heat-s[data-heat="3"] { background: #68d4c1; }
+.device-heat-s[data-heat="4"] { background: #087e72; color: white; }
+.device-heat-s[data-heat="5"] { background: #056156; color: white; }
+.device-heat-line[data-heat="0"] { color: var(--muted); font-weight: 400; }
+.device-heat-line[data-heat="negative"] { background: var(--bad-soft); color: #991b1b; }
 .client-base-table-note { margin-top: 10px; line-height: 1.45; }
 .client-base-heading, .client-base-controls, .client-base-averages { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; }
 .client-base-heading { margin-bottom: 8px; }
@@ -1342,6 +1390,10 @@ label.fld > span { display: block; color: var(--muted); margin-bottom: 3px; }
 .notice.blue { background: var(--accent-soft); border-color: #bcd3f7; color: #1e4fa3; }
 .chart-box { position: relative; height: 260px; }
 .device-history-chart + .device-history-chart { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--line); }
+[data-device-comparison] { margin-bottom: 12px; }
+#devicePlanSettings table { max-width: 720px; margin-bottom: 14px; }
+#devicePlanSettings tr > :last-child { text-align: center; }
+#devicePlanSettings input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--accent); }
 [data-device-history-summary] { margin-bottom: 12px; }
 .device-history-values th[scope="row"], .device-history-values td.num { white-space: nowrap; }
 .device-history-values tfoot > tr > * { border-top: 2px solid var(--line); font-weight: 700; }

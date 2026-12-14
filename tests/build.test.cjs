@@ -835,12 +835,29 @@ test("specialization device and service heatmap gives every focus an equal-width
   assert.ok(heatmap);
   assert.match(heatmap[0], /class="heatmap-scroll"/);
   assert.match(heatmap[0], /class="data heatmap-table"/);
-  assert.match(heatmap[0], /--heat-table-min:\$\{300 \+ devs\.length \* 150\}px/);
+  assert.match(heatmap[0], /--heat-table-min:\$\{tableMin\}px/);
+  assert.match(css, /\.device-heatmap \.heatmap-focus-col \{ width: auto; \}/);
   assert.match(heatmap[0], /devs\.map\(\(\) => '<col class="heatmap-focus-col">'\)/);
   assert.match(heatmap[0], /class="num heatmap-focus-cell"/);
   assert.match(css, /\.heatmap-table \{[\s\S]*?table-layout: fixed;/);
   assert.match(css, /\.heatmap-table \.heatmap-focus-col \{ width: 150px; \}/);
   assert.match(css, /\.heat-cell \{[\s\S]*?width: 100%;/);
+});
+
+test("monthly device tiles show both values on separate scales and leave totals unshaded", () => {
+  const { deviceHeatCellHtml, deviceHeatMaxima } = require("../mobile-pilot/report-presentation.js");
+  const maxima = deviceHeatMaxima([{ q: 20, s: 1000 }, { q: 5, s: 80000 }]);
+  const cell = deviceHeatCellHtml({ q: 5, s: 80000 }, maxima, "tiles");
+  assert.match(cell, /device-heat-q" data-heat="1"><span>5 шт\.<\/span>/);
+  assert.match(cell, /device-heat-s" data-heat="5"><span>80\s000 ₽<\/span>/);
+  assert.doesNotMatch(cell, /device-heat-track/);
+  const zero = deviceHeatCellHtml({ q: 0, s: 0 }, { q: 0, s: 0 }, "tiles");
+  assert.equal((zero.match(/data-heat="0"/g) || []).length, 2);
+  const refund = deviceHeatCellHtml({ q: null, s: -100 }, maxima, "tiles");
+  assert.match(refund, /data-heat="0"><span>—<\/span>/);
+  assert.match(refund, /data-heat="negative"><span>-100 ₽<\/span>/);
+  assert.doesNotMatch(deviceHeatCellHtml(maxima), /data-heat|device-heat-track/);
+  assert.match(deviceHeatCellHtml(maxima, maxima), /device-heat-track/);
 });
 
 test("client-base table shows four exclusive groups and omits unavailable values", () => {

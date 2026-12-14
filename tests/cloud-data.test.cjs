@@ -298,6 +298,66 @@ test("specialization publishes device revenue and a single unique monthly primar
   assert.deepEqual(drawn.map(label => label.text), ["6", "0"]);
 });
 
+test("Admin compares actual device revenues without duplicating procedures, filling gaps or plotting plans", () => {
+  const context = fixtureContext();
+  const series = [
+    { label: "Альтера", color: "#2563eb", values: [450000, null, 0], pointNotes: ["20 шт.", "", "0 шт."] },
+    { label: "BBL", color: "#d97706", values: [150000, null, 300000], pointNotes: ["10 шт.", "", "20 шт."] },
+  ];
+  const charts = series.map((item, i) => ({ id: "specialization-devices-" + i, series: [item],
+    labels: ["Январь 2026", "Февраль 2026", "Март 2026"], plan: { amount: 500000 }, unit: "₽" }));
+  assert.equal(context.deviceRevenueComparison(charts.slice(0, 1)), null);
+  let config;
+  context.chart = (_, cfg) => { config = cfg; };
+  context.renderSpecializationTrend(context.deviceRevenueComparison(charts));
+  assert.equal(config.data.datasets.length, 2);
+  for (const [i, dataset] of config.data.datasets.entries()) {
+    assert.deepEqual(dataset.data, series[i].values);
+    assert.equal(dataset.borderColor, series[i].color);
+    assert.equal(dataset.spanGaps, false);
+    assert.equal(dataset.pointNotes, undefined);
+  }
+  assert.equal(config.options.plugins.datalabels, false);
+  assert.equal(config.options.interaction.mode, "index");
+  assert.equal(config.plugins.length, 0);
+  context.renderSpecializationTrend(charts[0]);
+  assert.equal(config.data.datasets.length, 1);
+  assert.ok(config.options.scales.y.suggestedMax > 500000);
+  const line = [];
+  config.plugins[0].beforeDatasetsDraw({
+    ctx: { save() {}, restore() {}, beginPath() {}, stroke() {}, fillText() {}, fillRect() {}, measureText: () => ({ width: 100 }),
+      moveTo: (x, y) => line.push([x, y]), lineTo: (x, y) => line.push([x, y]) },
+    chartArea: { left: 80, right: 900 }, scales: { y: { getPixelForValue: value => value / 10000 } },
+  });
+  assert.deepEqual(line, [[80, 50], [900, 50]]);
+});
+
+test("cosmetology plans have editable monthly defaults and stay cleared after saving", async () => {
+  const context = fixtureContext();
+  const names = ["Альтера", "Ультраформер", "Хармони", "Bbl", "Кутера", "Дека / Эрайзер", "Волномер"];
+  const plan = name => context.deviceRevenuePlan("Косметология", context.devicePlanProfile("Косметология"), name);
+  vm.runInContext(`
+    DB.settings.departments["Косметология"] = ["Косметология"];
+    DB.settings.departmentUsesSpecializations["Косметология"] = true;
+    DB.settings.depts["Косметология"] = profileCosmetology();
+    UI.setDepartment = UI.setSpecialization = "Косметология";
+    toast = () => {};
+  `, context);
+  assert.deepEqual(names.map(name => plan(name)?.amount), [200000, 100000, 500000, 500000, 500000, 100000, undefined]);
+  assert.equal(plan("Дека").preliminary, true);
+  assert.equal(plan("Дека/Эрайзер").preliminary, true);
+  assert.equal(context.deviceRevenuePlan("Гинекология", {}, "Дека"), null);
+  const input = (devicePlan, value, checked) => ({ dataset: { devicePlan }, value, valueAsNumber: Number(value),
+    checkValidity: () => true, closest: () => ({ querySelector: () => ({ checked }) }) });
+  context.document.querySelectorAll = () => [input("Альтера", "", false), input("BBL", "600000", true), input("Дека/Эрайзер", "100000", false)];
+  await context.saveDevicePlans();
+  vm.runInContext("DB.settings = desktopMutationFor({settings: true}).settings; normalizeProfiles()", context);
+  assert.equal(plan("Альтера"), null);
+  assert.equal(plan("bbl").amount, 600000);
+  assert.equal(plan("bbl").preliminary, true);
+  assert.equal(plan("Дека / Эрайзер").preliminary, false);
+});
+
 test("dismissed doctors are excluded from cloud credentials, pages and totals while Admin keeps their history", async () => {
   const context = fixtureContext();
   vm.runInContext(`DB.doctors = { d1: DB.doctors.d1, d2: DB.doctors.d2 };

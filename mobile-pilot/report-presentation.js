@@ -34,17 +34,21 @@
       s: Math.max(max.s, Number.isFinite(s) ? Math.abs(s) : 0),
     }), { q: 0, s: 0 });
   }
-  function deviceHeatCellHtml({ q, s }, maxima = null) {
+  function deviceHeatCellHtml({ q, s }, maxima = null, variant = "bars") {
     const line = (value, key, unit) => {
       const hasValue = Number.isFinite(value);
       const width = hasValue && maxima?.[key] ? Math.min(100, Math.abs(value) / maxima[key] * 100) : 0;
       const label = hasValue ? `${deviceNumber.format(key === "s" ? Math.round(value) : value)} ${unit}` : "—";
+      if (variant === "tiles") {
+        const level = hasValue && value < 0 ? "negative" : width === 100 ? 5 : Math.ceil(width / 25);
+        return `<span class="device-heat-line device-heat-${key}" data-heat="${level}"><span>${label}</span></span>`;
+      }
       return `<span class="device-heat-line device-heat-${key}"><span>${label}</span>${maxima ? `<span class="device-heat-track${width ? "" : " is-empty"}" aria-hidden="true"><span class="device-heat-fill${value < 0 ? " is-negative" : ""}" style="width:${width.toFixed(2)}%"></span></span>` : ""}</span>`;
     };
     return `<span class="device-heat-cell">${line(q, "q", "шт.")}${line(s, "s", "₽")}</span>`;
   }
-  function deviceHeatLegendHtml() {
-    return '<p class="device-heat-legend"><span class="device-heat-q">Процедуры</span><span class="device-heat-s">Выручка</span></p>';
+  function deviceHeatLegendHtml(hint = "") {
+    return `<p class="device-heat-legend"><span class="device-heat-q">Процедуры</span><span class="device-heat-s">Выручка</span>${hint ? escape(hint) : ""}</p>`;
   }
   function deviceMonthCardsHtml(cards, copyTable) {
     const detailsAvailable = cards.some(card => card.doctors?.length);
