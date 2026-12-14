@@ -34,7 +34,8 @@ function reportNarrativeText(narrative) {
 function cloudReportDynamics(monthKey, getResult, profile, noteKey, { includeScoreChart = true } = {}) {
   const dynamics = buildDynamics(calendarYearMonthKeys(monthKey), monthKey, getResult, 12, profile);
   if (!dynamics.rows.length) return null;
-  const notes = DB.dynamicNotes || {}, manual = Object.prototype.hasOwnProperty.call(notes, noteKey);
+  const notes = noteKey ? DB.dynamicNotes : null;
+  const manual = !!notes && Object.prototype.hasOwnProperty.call(notes, noteKey);
   const narrative = manual ? notes[noteKey] : buildDynamicsCommentary(dynamics);
   const chart = (id, title, keys, unit) => mobilePublicationChart(id, title, "line", dynamics.months.map(monthLabel),
     keys.map(([key, label, color]) => ({ label, color,
@@ -61,7 +62,7 @@ function cloudReportDynamics(monthKey, getResult, profile, noteKey, { includeSco
   };
 }
 
-function cloudDoctorReport(doctorId, monthKey, comments) {
+function cloudDoctorReport(doctorId, monthKey, comments, includeComments = false) {
   const result = computeMetrics(doctorId, monthKey), profile = profileForDoctor(doctorId);
   const report = buildMobilePublicationPeriod(doctorId, monthKey, result,
     doctorHasDashboardData(doctorId, prevMonthKey(monthKey)) ? computeMetrics(doctorId, prevMonthKey(monthKey)) : null, comments, { includeDynamics: false });
@@ -106,7 +107,7 @@ function cloudDoctorReport(doctorId, monthKey, comments) {
       ...(primary.unknownVisits ? [["Неполные данные", fmtNum(primary.unknownVisits), fmtPct(primary.patients.length ? primary.unknownVisits / primary.patients.length * 100 : null)]] : [])],
   });
   report.dynamics = cloudReportDynamics(monthKey, key => doctorHasDashboardData(doctorId, key) ? doctorReportMetrics(doctorId, key) : null,
-    profile, `doctor|${monthKey}|${doctorId}`);
+    profile, includeComments ? `doctor|${monthKey}|${doctorId}` : null);
   const scoreChart = report.dynamics?.charts.find(chart => chart.id === "scores");
   for (const vector of report.vectors) {
     const charts = scoreChart ? [{ ...scoreChart, id: `score-${vector.id}`, title: `Динамика В${vector.number}`, series: [scoreChart.series.find(series => series.label.startsWith(`В${vector.number} `))].filter(Boolean) }] : [];
@@ -205,7 +206,7 @@ function cloudSpecializationActivitySections(activity) {
   return { deviceSections, primarySections };
 }
 
-function cloudGroupReport(item, monthKey, comments, doctors) {
+function cloudGroupReport(item, monthKey, comments, doctors, includeComments = false) {
   const ids = doctors.filter(doctor => item.kind === "clinic" || (item.kind === "department" ? doctor.department === item.department : doctor.specialization === item.specialization)).map(doctor => doctor.doctorId);
   const getResult = key => aggregateDeptMonth(key, "all", "all", ids);
   const result = getResult(monthKey);
@@ -287,7 +288,7 @@ function cloudGroupReport(item, monthKey, comments, doctors) {
       metric("Визитов на пациента", result.traffic.freq, value => fmtNum(value, 2)), metric("Частота за 12 мес.", result.loyalty.freq12, value => fmtNum(value, 2)), metric("Активная база", base?.activeBasePct, fmtPct)],
     vectors, goals: [], comments: scopeComments,
     dynamics: cloudReportDynamics(monthKey, getResult, profile,
-      `${item.kind === "specialization" ? "dept" : item.context.scopeType}|${monthKey}|${item.context.scopeId}|all`,
+      includeComments ? `${item.kind === "specialization" ? "dept" : item.context.scopeType}|${monthKey}|${item.context.scopeId}|all` : null,
       { includeScoreChart: item.kind !== "specialization" }),
   };
   if (item.kind !== "clinic") report.goals = departmentMetricDefs().map(def => {

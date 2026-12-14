@@ -45,10 +45,74 @@ function bundle(payload) {
   }) });
 }
 
-test("cloud JSON exports all periods without DOM/charts, retains numeric Admin results, gaps, report groups and comments", async () => {
+test("doctor focus tables show actual amounts for the selected window and distinguish zero from missing", () => {
+  const context = fixtureContext();
+  const tables = vm.runInContext(`(() => {
+    const profile = DB.settings.depts.X;
+    profile.crossFocus = {items:[{name:'УЗИ',syn:['узи']}],rules:[]};
+    DB.months['2026-03'].naznach.d1 = {
+      1: {items:[{n:'УЗИ',a:3,d:2,sq:0,ss:0}]},
+      3: {items:[{n:'УЗИ',a:7,d:4,sq:1,ss:500,assignedSum:900}]}
+    };
+    const result = computeMetrics('d1','2026-03');
+    return [1,3].map(win => ({
+      html: focusTableHtml(result.cross.naz[win].focus, ['УЗИ'], 'tblNazFocus'),
+      section: mobilePublicationAppointmentSections(result,profile,win)[0]
+    }));
+  })()`, context);
+  assert.deepEqual([...tables[0].section.rows[0]], ["УЗИ", "3", "—", "2", "0 ₽"]);
+  assert.deepEqual([...tables[1].section.rows[0]], ["УЗИ", "7", "900 ₽", "5", "500 ₽"]);
+  for (const {html,section} of tables) {
+    assert.equal(section.columns.length, 5);
+    for (const value of [...section.columns, ...section.rows[0]]) assert.ok(html.includes('>' + value + '<'));
+  }
+});
+
+test("default online export skips comment storage and manual notes before checking patient privacy", async () => {
+  const context = fixtureContext();
+  const patterns = cloudPrivacyPatterns(vm.runInContext("DB", context));
+  vm.runInContext(`
+    DB.dynamicNotes["doctor|2026-03|d1"] = "Пациент Общий Секретный";
+    DB.dynamicNotes["department|2026-03|A|all"] = "shared-private-id";
+    DB.dynamicNotes["dept|2026-03|X|all"] = "shared-private-id";
+    DB.dynamicNotes = new Proxy(DB.dynamicNotes, {
+      get() { throw new Error("read manual note"); },
+      getOwnPropertyDescriptor() { throw new Error("looked up manual note"); }
+    });
+    saveVisibleCommentDrafts = () => { throw new Error("read draft"); };
+    DESKTOP_API.listComments = () => { throw new Error("read stored comments"); };
+  `, context);
+  const payload = await vm.runInContext("buildCloudPublicationPayload()", context);
+  assert.equal(payload.pages.length, 12);
+  assert.equal(payload.leadershipEntries, undefined);
+  for (const {report} of payload.pages) {
+    assert.equal(report.comments.length, 0);
+    assert.equal(report.dynamics.conclusionManual, false);
+    assert.ok(report.dynamics.conclusion);
+  }
+  const queue = new BackgroundTaskQueue();
+  try {
+    const publication = bundle(payload);
+    const {serialized} = await queue.run("cloud-publication", { ...publication, privacyPatterns: patterns });
+    assert.doesNotMatch(serialized, /Комментарий отделения|shared-private-id|Пациент Общий Секретный/);
+    const page = publication.pages.find(page => page.doctorId === "d1" && page.periodKey === "2026-03");
+    page.report.vectors[0].detail = "shared-private-id";
+    await assert.rejects(queue.run("cloud-publication", { ...publication, privacyPatterns: patterns }),
+      error => /отчёт врача, 2026-03, показатели/.test(error.message) && !/shared-private-id|комментарии/.test(error.message));
+  } finally { queue.close(); }
+});
+
+test("leadership opt-in keeps manual notes out of regular online reports", async () => {
+  const context = fixtureContext();
+  const payload = await vm.runInContext("buildCloudPublicationPayload(undefined, undefined, {includeLeadership:true})", context);
+  assert.match(JSON.stringify(payload.leadershipEntries), /Ручной вывод/);
+  assert.doesNotMatch(JSON.stringify(payload.pages), /Ручной вывод|Комментарий отделения|Комментарий <script>/);
+});
+
+test("cloud JSON with explicit comments exports all periods without DOM/charts and retains Admin results and gaps", async () => {
   const context = fixtureContext(), progress = [];
   context.progress = text => progress.push(text);
-  const payload = await vm.runInContext("buildCloudPublicationPayload(progress)", context), publication = bundle(payload);
+  const payload = await vm.runInContext("buildCloudPublicationPayload(progress, undefined, {includeComments:true})", context), publication = bundle(payload);
   assert.equal(publication.pages.length, 12);
   assert.deepEqual([...new Set(publication.pages.map(page => page.periodKey))], ["2026-01", "2026-03"]);
   const personal = publication.pages.find(page => page.doctorId === "d1" && page.periodKey === "2026-03");

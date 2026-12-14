@@ -380,6 +380,7 @@ function naznachSummary(docId, monthKey, slice) {
   const focusConfig = profile.crossFocus || { title: "Фокусы междисциплинарного подхода", items: [], rules: [] };
   const focusItems = focusConfig.items || [];
   const coreFocusNames = focusItems.filter(item => item.core !== false).map(item => item.name);
+  const emptyFocus = () => ({ assigned: 0, done: 0, soldQ: 0, resultQ: 0, assignedSum: 0, soldSum: 0 });
   const out = {
     slice: Number(slice), period: nz.period,
     totals: { assigned: 0, done: 0, soldQ: 0, soldSum: 0, resultQ: 0 }, byType: {},
@@ -387,7 +388,7 @@ function naznachSummary(docId, monthKey, slice) {
     focus: focusItems.length ? {
       title: focusConfig.title || "Фокусы междисциплинарного подхода",
       items: {}, park: coreFocusNames.length, used: 0, usedNames: [],
-      assigned: 0, done: 0, soldQ: 0, resultQ: 0,
+      ...emptyFocus(),
     } : null,
   };
   const sourceGroupMap = new Map();
@@ -436,13 +437,15 @@ function naznachSummary(docId, monthKey, slice) {
     if (out.focus && focus) {
       const focusName = focus.name;
       if (focusName) {
-        if (!out.focus.items[focusName]) out.focus.items[focusName] = { assigned: 0, done: 0, soldQ: 0, resultQ: 0 };
-        const fi = out.focus.items[focusName];
-        fi.assigned += it.a; fi.done += done; fi.soldQ += soldQ; fi.resultQ += resultQ;
-        out.focus.assigned += it.a;
-        out.focus.done += done;
-        out.focus.soldQ += soldQ;
-        out.focus.resultQ += resultQ;
+        if (!out.focus.items[focusName]) out.focus.items[focusName] = emptyFocus();
+        for (const row of [out.focus.items[focusName], out.focus]) {
+          row.assigned += it.a;
+          row.done += done;
+          row.soldQ += soldQ;
+          row.resultQ += resultQ;
+          row.assignedSum = row.assignedSum == null || it.assignedSum == null ? null : row.assignedSum + it.assignedSum;
+          row.soldSum = row.soldSum == null || it.salesAmountMissing || it.ss == null ? null : row.soldSum + it.ss;
+        }
       }
     }
   }
@@ -461,6 +464,10 @@ function naznachSummary(docId, monthKey, slice) {
   out.totals.issue = out.totals.valid ? null : "в исходных данных есть отрицательные или некорректные количества";
   out.totals.conv = out.totals.valid && out.totals.assigned > 0 ? out.totals.resultQ / out.totals.assigned * 100 : null;
   if (out.focus) {
+    if (!Object.keys(out.focus.items).length) {
+      out.focus.assignedSum = null;
+      out.focus.soldSum = null;
+    }
     out.focus.usedNames = coreFocusNames.filter(name => out.focus.items[name] && out.focus.items[name].resultQ > 0);
     out.focus.used = out.focus.usedNames.length;
   }

@@ -1419,11 +1419,14 @@ function createWindow() {
             && !/data-viewer-patient|clientSegmentPatients/.test(cloudSerialized)
             && !/data:image|"html":/.test(cloudSerialized)
             && !/pinCode|userId/.test(cloudSerialized)
-            && cloudSerialized.includes("Комментарий smoke-теста");
+            && !cloudSerialized.includes("Комментарий smoke-теста")
+            && cloudPublication.pages.every(page => !page.report.comments.length && !page.report.dynamics?.conclusionManual);
           result.cloudPinsVisible = await mainWindow.webContents.executeJavaScript(`(async () => {
             await refreshViewerPublicationAccess(); await switchTab('settings');
             const pins = [...document.querySelectorAll('[data-cloud-pin]')].map(element => element.textContent);
             return pins.length === VIEWER_ACCESS.doctors.length && pins.every(pin => /^\\d{4}$/.test(pin))
+              && document.getElementById('cloudExportComments').checked === false
+              && document.getElementById('cloudExportLeadership').checked === false
               && !document.getElementById('cloudAdminUserIds') && !document.querySelector('[data-cloud-user-id]')
               && document.querySelectorAll('[data-viewer-pin]').length === VIEWER_ACCESS.doctors.length;
           })()`);

@@ -3882,6 +3882,20 @@ function mobilePublicationReferralSection(result, profile) {
   };
 }
 
+const focusTableColumns = ["Наименование услуги", "Назначено, шт", "Назначено, ₽", "Выполнено + продано, шт", "Сумма продаж, ₽"];
+
+function focusTableRow(name, item) {
+  return [name, fmtNum(item?.assigned || 0), fmtMoney(item?.assignedSum), fmtNum(item?.resultQ || 0), fmtMoney(item?.soldSum)];
+}
+
+function focusTableHtml(focus, names, id = "") {
+  const cells = (values, tag) => values.map((value, i) => `<${tag}${i ? ' class="num"' : ''}>${esc(value)}</${tag}>`).join("");
+  return `<table class="data"${id ? ` id="${id}"` : ""}><tr>${cells(focusTableColumns, "th")}</tr>
+    ${names.map(name => `<tr>${cells(focusTableRow(name, focus.items[name]), "td")}</tr>`).join("")}
+    <tr style="font-weight:700">${cells(focusTableRow("Итого по фокусам", focus), "td")}</tr></table>
+    <p class="small muted">Сумма продаж из отчёта «Назначения» не включает услуги, выполненные без продажи. Прочерк означает, что сумма не указана.</p>`;
+}
+
 function mobilePublicationAppointmentSections(result, profile, windowMonths) {
   const slice = result.cross.naz && result.cross.naz[windowMonths];
   if (!slice) {
@@ -3903,13 +3917,13 @@ function mobilePublicationAppointmentSections(result, profile, windowMonths) {
       .map(([type, item]) => [type, fmtNum(item.assigned), fmtNum(item.done), fmtNum(item.soldQ), fmtPct(item.conv)]);
   const focusItems = slice.focus?.items || {};
   const focusNames = new Set([...(profile.crossFocus?.items || []).map(item => item.name), ...Object.keys(focusItems)]);
-  const focusRows = [...focusNames].map(name => [name, fmtNum(focusItems[name]?.assigned || 0), fmtNum(focusItems[name]?.resultQ || 0)]);
+  const focusRows = [...focusNames].map(name => focusTableRow(name, focusItems[name]));
   return [
     {
       title: "Фокусы междисциплинарного подхода",
       metrics: slice.focus?.park ? [mobilePublicationMetric("Позиций выполнено", `${fmtNum(slice.focus.used)} из ${fmtNum(slice.focus.park)}`)] : [],
-      columns: ["Фокус", "Назначено", "Выполнено + продано"],
-      rows: focusRows.length ? focusRows : [["Нет настроенных фокусов", "—", "—"]],
+      columns: focusTableColumns,
+      rows: focusRows.length ? focusRows : [["Нет настроенных фокусов", "—", "—", "—", "—"]],
       charts: [
         mobilePublicationPie("focus-assigned", "Назначено по фокусам", Object.entries(focusItems).map(([name, item]) => [name, item.assigned, crossFocusColor(profile, name)]), "шт."),
         mobilePublicationPie("focus-result", "Выполнено + продано по фокусам", Object.entries(focusItems).map(([name, item]) => [name, item.resultQ, crossFocusColor(profile, name)]), "шт."),
@@ -4645,9 +4659,7 @@ function renderDoctorNow() {
         ${nz.focus.park ? `<span class="v3-tile-value"><strong>${fmtNum(nz.focus.used)} из ${fmtNum(nz.focus.park)}</strong><small>позиций выполнено</small></span>` : ""}
       </summary>
       <div class="collapsible-list-body"><div class="toolbar no-print">${copyBtn("copyTable", "tblNazFocus")}</div>
-        <table class="data" id="tblNazFocus"><tr><th>Наименование услуги</th><th class="num">Назначено, шт</th><th class="num">Выполнено + продано, шт</th></tr>
-        ${focusEntries.map(name => { const item = nz.focus.items[name] || { assigned: 0, resultQ: 0 }; return `<tr><td>${esc(name)}</td><td class="num">${fmtNum(item.assigned)}</td><td class="num">${fmtNum(item.resultQ)}</td></tr>`; }).join("")}
-        </table>
+        ${focusTableHtml(nz.focus, focusEntries, "tblNazFocus")}
         <div class="grid cols-2 v3-charts">
         <div>${focusAssignedEntries.length ? `<h3 class="small muted" style="margin-bottom:6px">НАЗНАЧЕНО ПО ФОКУСАМ, ШТ. ${copyBtn("copyChart", "chNazFocusAssigned", "PNG")}</h3><div class="chart-box"><canvas id="chNazFocusAssigned"></canvas></div>` : '<p class="muted small">По фокусам пока нет назначений.</p>'}</div>
         <div>${focusResultEntries.length ? `<h3 class="small muted" style="margin-bottom:6px">ВЫПОЛНЕНО + ПРОДАНО ПО ФОКУСАМ, ШТ. ${copyBtn("copyChart", "chNazFocusResult", "PNG")}</h3><div class="chart-box"><canvas id="chNazFocusResult"></canvas></div>` : '<p class="muted small">По фокусам пока нет выполненных или проданных услуг.</p>'}</div>
@@ -5696,8 +5708,9 @@ async function composeViewerDashboardHtml(target, periodKey, context, comments, 
   return `<div class="viewer-dashboard-snapshot" data-source-tab="${esc(target.tab)}">${root.innerHTML}</div>`;
 }
 
-async function buildCloudPublicationPayload(onProgress = () => {}, isCanceled = () => false) {
-  await saveVisibleCommentDrafts();
+async function buildCloudPublicationPayload(onProgress = () => {}, isCanceled = () => false,
+  { includeComments = false, includeLeadership = false } = {}) {
+  if (includeComments || includeLeadership) await saveVisibleCommentDrafts();
   if (!await savePendingChanges()) throw new Error("Не удалось сохранить текущую рабочую базу");
   const doctorIds = sortDoctorIdsAlphabetically(Object.keys(DB.doctors).filter(isPublishableDoctor));
   const doctors = doctorIds.map(doctorId => ({ doctorId, displayName: doctorName(doctorId),
@@ -5721,11 +5734,11 @@ async function buildCloudPublicationPayload(onProgress = () => {}, isCanceled = 
   });
   const total = plans.reduce((sum, plan) => sum + plan.targets.length, 0);
   for (const { periodKey, targets } of plans) {
-    const comments = await DESKTOP_API.listComments({ periodKey });
+    const comments = includeComments ? await DESKTOP_API.listComments({ periodKey }) : [];
     for (const item of targets) {
       if (isCanceled()) throw new DOMException("Операция отменена", "AbortError");
-      const report = item.kind === "doctor" ? cloudDoctorReport(item.doctorId, periodKey, comments)
-        : cloudGroupReport(item, periodKey, comments, doctors);
+      const report = item.kind === "doctor" ? cloudDoctorReport(item.doctorId, periodKey, comments, includeComments)
+        : cloudGroupReport(item, periodKey, comments, doctors, includeComments);
       pages.push({ kind: item.kind, periodKey, doctorId: item.doctorId,
         department: item.department, specialization: item.specialization,
         title: `${item.title} · ${monthLabel(periodKey)}`, report });
@@ -5733,7 +5746,11 @@ async function buildCloudPublicationPayload(onProgress = () => {}, isCanceled = 
       await new Promise(resolve => setTimeout(resolve, 0));
     }
   }
-  return { doctors, pages };
+  const payload = { doctors, pages };
+  if (includeLeadership) {
+    payload.leadershipEntries = await buildLeadershipPublication(periods, doctors, onProgress, isCanceled);
+  }
+  return payload;
 }
 
 async function buildLeadershipPublication(periods, subjects, onProgress, isCanceled) {
@@ -6328,9 +6345,7 @@ function buildDoctorReport(docId, mk) {
     if (nz.focus) {
       const focusNames = (reportProfile.crossFocus.items || []).map(item => item.name);
       for (const name of Object.keys(nz.focus.items)) if (!focusNames.includes(name)) focusNames.push(name);
-      html += `<h3 style="margin-top:14px">${esc(nz.focus.title)}</h3><table class="data"><tr><th>Наименование услуги</th><th class="num">Назначено, шт</th><th class="num">Выполнено + продано, шт</th></tr>
-        ${focusNames.map(name => { const item = nz.focus.items[name] || { assigned: 0, resultQ: 0 }; return `<tr><td>${esc(name)}</td><td class="num">${fmtNum(item.assigned)}</td><td class="num">${fmtNum(item.resultQ)}</td></tr>`; }).join("")}
-        <tr><td><b>Итого</b></td><td class="num"><b>${fmtNum(nz.focus.assigned)}</b></td><td class="num"><b>${fmtNum(nz.focus.resultQ)}</b></td></tr></table>`;
+      html += `<h3 style="margin-top:14px">${esc(nz.focus.title)}</h3>${focusTableHtml(nz.focus, focusNames)}`;
     }
     html += `</div>`;
   }
@@ -6566,13 +6581,15 @@ function cloudPublicationSettingsHtml() {
       <td><label><input data-cloud-specialization-head type="checkbox" ${heads.has(doctorId) ? "checked" : ""} ${specialization ? "" : "disabled"}> ${specialization ? esc(specialization) : "Нет специализации"}</label></td></tr>`;
   }).join("");
   return `${pageBlockStart("settings.cloud", "☁ Онлайн-КлинВект в Битрикс24", { id: "cloudPublicationSettingsCard" })}
-    <p class="small muted">Сохраните обезличенный JSON и загрузите его в онлайн-КлинВект через Битрикс. В файл входят все рассчитанные месяцы, показатели, данные графиков и комментарии. HTML и картинки при выгрузке не создаются. ФИО/ID пациентов, их отдельные строки, исходники и рабочая база в пакет не входят.</p>
+    <p class="small muted">Сохраните обезличенный JSON и загрузите его в онлайн-КлинВект через Битрикс. В файл входят все рассчитанные месяцы, показатели, данные графиков и автоматический анализ. ФИО и ID пациентов, их отдельные строки, исходники и рабочая база в пакет не входят.</p>
     <div class="notice blue">Вход как в HTML: выберите ФИО и введите существующий PIN врача. Администратор входит с PIN Viewer. Врач видит себя; заведующий специализацией — свою специализацию и себя; заведующий отделением — своё отделение, его специализации и врачей; администратор — всё. Роли складываются.</div>
     <p class="small muted">PIN врачей показаны ниже. Изменить их и выгрузить таблицу в Excel можно в блоке «PIN врачей и публикация в Viewer». Заведующие отделениями берутся из назначений выше; здесь дополнительно назначаются заведующие специализациями. ID сотрудников вводить не нужно.</p>
     <p class="small muted">${VIEWER_ACCESS.adminPinConfigured ? "Администраторский PIN Viewer настроен." : "Перед выгрузкой задайте администраторский PIN Viewer (6–12 цифр) в блоке выше."}</p>
     <div class="toolbar"><button class="btn mini" type="button" onclick="exportViewerPinsTable()" ${pins.size ? "" : "disabled"}>📊 Выгрузить все PIN в Excel</button></div>
     <div class="scroll-y"><table class="data"><tr><th>Врач</th><th>PIN врача</th><th>Заведующий специализацией</th></tr>${rows}</table></div>
+    <p><label><input id="cloudExportComments" type="checkbox"> Включить комментарии и ручные выводы в отчёты, доступные врачам</label></p>
     <p><label><input id="cloudExportLeadership" type="checkbox"> Включить вкладку «Выводы» для Щербатовой, Пан, Шеина и администратора</label></p>
+    <p class="small muted">Оставьте обе галочки снятыми для выгрузки без ручных текстов. Вкладка «Выводы» включает комментарии из отчётов и дополнения для руководства. При её выгрузке передавайте JSON только администратору.</p>
     <div class="toolbar"><button class="btn" type="button" onclick="saveCloudPublicationSettings()" ${DESKTOP_API ? "" : "disabled"}>Сохранить онлайн-доступ</button>
       <button id="btnExportCloudJson" class="btn primary" type="button" onclick="exportCloudPublications('json')" ${!DESKTOP_API || cloudExportRunning ? "disabled" : ""}>Выгрузить обезличенный JSON</button></div>
     <p id="cloudExportStatus" role="status" class="notice blue" ${cloudExportStatus ? "" : "hidden"}>${esc(cloudExportStatus)}</p>
@@ -6612,6 +6629,7 @@ function cancelCloudPublication() {
 
 async function exportCloudPublications(action) {
   if (cloudExportRunning) return;
+  const includeComments = document.getElementById("cloudExportComments").checked;
   const includeLeadership = document.getElementById("cloudExportLeadership").checked;
   let progressDialog, selectedFile, unsubscribe = () => {};
   try {
@@ -6632,16 +6650,11 @@ async function exportCloudPublications(action) {
     progressDialog.addEventListener("cancel", event => { event.preventDefault(); cancelCloudPublication(); });
     document.body.appendChild(progressDialog); progressDialog.showModal();
     const progress = message => { progressDialog.querySelector('[role="status"]').textContent = message; };
-    const payload = await buildCloudPublicationPayload(progress, () => cloudExportCanceled);
-    if (includeLeadership) {
-      const periods = [...new Set(payload.pages.map(page => page.periodKey))];
-      payload.leadershipEntries = await buildLeadershipPublication(periods, payload.doctors, progress,
-        () => cloudExportCanceled);
-    }
+    const payload = await buildCloudPublicationPayload(progress, () => cloudExportCanceled, { includeComments, includeLeadership });
     if (cloudExportCanceled) throw new DOMException("Операция отменена", "AbortError");
     unsubscribe = DESKTOP_API.onBackgroundProgress(event => {
       if (event.operationId !== cloudExportOperationId) return;
-      progress(event.stage === "upload" ? `Отправляется в облако: ${event.completed} из ${event.total} порций` : event.stage === "privacy" ? "Проверяются комментарии и отсутствие данных пациентов…" : "Проверяется и сохраняется обезличенный JSON…");
+      progress(event.stage === "upload" ? `Отправляется в облако: ${event.completed} из ${event.total} порций` : event.stage === "privacy" ? "Проверяем, нет ли в выгрузке данных пациентов…" : "Проверяется и сохраняется обезличенный JSON…");
     });
     const result = await DESKTOP_API.exportCloudPublication({ ...payload, action, operationId: cloudExportOperationId, fileToken: selectedFile?.token });
     if (!result.canceled) {

@@ -1654,6 +1654,9 @@ test("interdisciplinary focuses expose assigned and completed counts without cha
   assert.equal(plain.focus.used, 1);
   assert.equal(plain.focus.assigned, 2);
   assert.equal(plain.focus.soldQ, 1);
+  assert.equal(plain.focus.soldSum, 100);
+  assert.equal(plain.focus.items["Focus A"].soldSum, 100);
+  assert.equal(plain.focus.assignedSum, null);
   assert.equal(plain.focus.resultQ, 2);
   assert.deepEqual(
     { assigned: plain.focus.items["Focus A"].assigned, resultQ: plain.focus.items["Focus A"].resultQ },
@@ -1661,6 +1664,44 @@ test("interdisciplinary focuses expose assigned and completed counts without cha
   );
   assert.equal(plain.scoreWithFocus, 100);
   assert.equal(plain.scoreWithoutFocus, 100);
+});
+
+test("appointment focus amounts preserve missing prices, explicit zero and separate sales in 1C rows", () => {
+  const context = createContext();
+  const result = vm.runInContext(`(() => {
+    DB.doctors = { d1: { name: 'Доктор Первый', aliases: [], dept: 'По умолчанию' } };
+    DB.settings.depts['По умолчанию'].crossFocus = { items: [{name:'УЗИ',syn:['узи']}], rules:[] };
+    const month = DB.months['2026-03'] = emptyMonth();
+    const header = [
+      ['Направивший врач', null, 'Количество назначено', 'Количество выполнено', 'Сумма назначений', 'Продажи', null],
+      ['Номенклатура/Специализация', null, null, null, null, 'Количество', 'Сумма'],
+      ['Документ', 'Номенклатура']
+    ];
+    function read(rows) {
+      const {items} = parseNaznacheniya(rows, { otborName: 'Доктор Первый' });
+      month.naznach.d1 = {3: {items}};
+      return naznachSummary('d1','2026-03',3).focus;
+    }
+    return [
+      read(header.concat([['Доктор Первый', null, 2, 1, 1500, 1, 200],
+        ['Прием 1','УЗИ',1,1,'1 000,50',0,null],['Прием 2','УЗИ',1,0,'499,50',1,200]])),
+      read(header.concat([['Доктор Первый', null, 2, 1, 1000, 2, 200],
+        ['Прием 1','УЗИ',1,1,1000,1,200],['Прием 2','УЗИ',1,0,null,1,null]])),
+      read(header.concat([['Доктор Первый',null,1,0,0,1,0],['УЗИ',null,1,0,0,1,0]])),
+      read([['Направивший врач','Количество назначено','Количество выполнено'],
+        ['Доктор Первый',1,1],['123 УЗИ',1,1]])
+    ];
+  })()`, context);
+  const [full, partial, zero, missing] = result;
+  assert.equal(full.items["УЗИ"].assignedSum, 1500);
+  assert.equal(full.soldSum, 200);
+  assert.equal(full.resultQ, 2);
+  for (const focus of [partial, missing]) {
+    assert.equal(focus.assignedSum, null);
+    assert.equal(focus.items["УЗИ"].soldSum, null);
+  }
+  assert.equal(zero.assignedSum, 0);
+  assert.equal(zero.soldSum, 0);
 });
 
 test("interdisciplinary home departments split own and foreign services in assignments and referrals", () => {

@@ -29,28 +29,42 @@ function assertCloudPatientPrivacy(pages, patterns = [], { doctorNames = [] } = 
       queue.push(child);
     }
   }
-  const scan = value => {
+  const reportTypes = { doctor: "отчёт врача", department: "отчёт отделения", specialization: "отчёт специализации",
+    clinic: "отчёт клиники", leadership: "вкладка «Выводы»" };
+  let location;
+  const scan = (value, section = "") => {
     if (typeof value === "string") {
       let state = 0;
       for (const char of value) {
         while (state && !nodes[state].next.has(char)) state = nodes[state].fail;
         state = nodes[state].next.get(char) || 0;
-        if (nodes[state].match) throw new Error("В отчёте найдено имя или идентификатор пациента. Проверьте комментарии перед публикацией");
+        if (nodes[state].match) {
+          const detail = section ? `, ${section}` : "";
+          throw new Error(`Найдено имя или идентификатор пациента (${location}${detail}). Проверьте этот раздел перед публикацией.`);
+        }
       }
-    } else if (Array.isArray(value)) value.forEach(scan);
+    } else if (Array.isArray(value)) value.forEach(item => scan(item, section));
     else if (value && typeof value === "object") {
       for (const [key, nested] of Object.entries(value)) {
         // A doctor can also occur in the source patient register. Only the
         // explicitly labelled staff cell is exempt, never free text/comments.
         if (key === "rows" && value.columns?.[0] === "Врач") {
-          nested.forEach(row => row.forEach((cell, index) => { if (index !== 0 || !knownDoctors.has(cell)) scan(cell); }));
+          nested.forEach(row => row.forEach((cell, index) => { if (index !== 0 || !knownDoctors.has(cell)) scan(cell, section); }));
         } else if (key === "author" && value.blockKey && knownDoctors.has(nested)) continue;
-        else scan(nested);
+        else if (key === "comments") scan(nested, "комментарии");
+        else if (key === "conclusion") scan(nested, value.conclusionManual ? "ручной вывод" : "автоматический анализ");
+        else if (key === "vectors" || key === "dynamics" || key === "goals") {
+          scan(nested, { vectors: "показатели по векторам", dynamics: "динамика", goals: "цели" }[key]);
+        } else scan(nested, section);
       }
     }
   };
   // Titles, doctor IDs and scope metadata come from the allowed staff roster.
-  if (nodes.length > 1) for (const page of pages) scan(page.report || page.html);
+  if (nodes.length > 1) for (const page of pages) {
+    const period = /^\d{4}-\d{2}$/.test(page.periodKey) ? `, ${page.periodKey}` : "";
+    location = (reportTypes[page.kind] || "отчёт") + period;
+    scan(page.report || page.html);
+  }
 }
 function cloudPrivacyPatterns(snapshot) {
   const patterns = new Set();

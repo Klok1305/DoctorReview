@@ -413,14 +413,26 @@ function parseNaznacheniya(rows, info, ws) {
   if (hIdx < 0) throw new Error("не найдена шапка «Количество назначено»");
   const hr = (rows[hIdx] || []).map(cellStr);
   const cA = hr.findIndex(v => v === "Количество назначено");
+  const cAssignedSum = hr.findIndex(v => /^(?:Сумма назначений|Сумма назначено|Назначено,\s*₽)$/i.test(v));
   const cD = hr.findIndex(v => v === "Количество выполнено");
   const cP = hr.findIndex(v => v === "Продажи");
   if (cA < 0 || cD < 0) throw new Error("не найдены колонки назначено/выполнено");
   // «Продажи» — объединённая: ниже строка «Количество | Сумма»
-  let cPQ = cP, cPS = cP + 1;
+  let cPQ = cP, cPS = cP < 0 ? -1 : cP + 1;
   const sub = (rows[hIdx + 1] || []).map(cellStr);
-  const subQ = sub.findIndex((v, i) => i >= cP && v === "Количество");
+  const subQ = cP < 0 ? -1 : sub.findIndex((v, i) => i >= cP && v === "Количество");
   if (subQ >= 0) { cPQ = subQ; cPS = sub.findIndex((v, i) => i > subQ && v === "Сумма"); if (cPS < 0) cPS = subQ + 1; }
+  if (hr[cPS] || (subQ >= 0 && sub[cPS] && sub[cPS] !== "Сумма")) cPS = -1;
+  // При группировке документов не выдаём неполную сумму за итог по услуге.
+  function addAmounts(item, row, assigned, soldQ) {
+    const sales = parseRuNumber(row[cPS]);
+    item.ss += sales || 0;
+    if (cPS < 0 || (soldQ && sales == null)) item.salesAmountMissing = true;
+    if (cAssignedSum >= 0 && item.assignedSum !== null) {
+      const amount = parseRuNumber(row[cAssignedSum]);
+      item.assignedSum = assigned && amount == null ? null : (item.assignedSum || 0) + (amount || 0);
+    }
+  }
   let cDetailNomen = -1, cPatient = -1, cPatientId = -1, cExecutor = -1;
   for (let i = hIdx; i <= Math.min(hIdx + 3, rows.length - 1); i++) {
     const labels = (rows[i] || []).map(cellStr);
@@ -482,10 +494,12 @@ function parseNaznacheniya(rows, info, ws) {
         item = { n: detailNomen, a: 0, d: 0, sq: 0, ss: 0, goods, groupPath };
         detailItems.set(detailKey, item);
       }
-      item.a += parseRuNumber(r[cA]) || 0;
+      const assigned = parseRuNumber(r[cA]) || 0;
+      const soldQ = parseRuNumber(r[cPQ]) || 0;
+      item.a += assigned;
       item.d += parseRuNumber(r[cD]) || 0;
-      item.sq += parseRuNumber(r[cPQ]) || 0;
-      item.ss += parseRuNumber(r[cPS]) || 0;
+      item.sq += soldQ;
+      addAmounts(item, r, assigned, soldQ);
       continue;
     }
     if (detailRe.test(a)) continue;
@@ -501,8 +515,9 @@ function parseNaznacheniya(rows, info, ws) {
       continue;
     }
     if (assigned === 0 && done === 0 && soldQ === 0 && soldSum === 0) continue;
-    const candidate = { i, item: { n: a, a: assigned, d: done, sq: soldQ, ss: soldSum, goods: inGoodsGroup(), groupPath: sourceGroupPath(a) } };
-    candidates.push(candidate);
+    const item = { n: a, a: assigned, d: done, sq: soldQ, ss: 0, goods: inGoodsGroup(), groupPath: sourceGroupPath(a) };
+    addAmounts(item, r, assigned, soldQ);
+    candidates.push({ i, item });
   }
   if (!doctorRaw) throw new Error("не удалось определить направившего врача");
   const items = selectNaznachItems(candidates, detailItems, ws, docTotals);

@@ -94,8 +94,8 @@ function leadershipScopes(doctors) {
 }
 
 function leadershipPrivacyPages(leadership) {
-  return (leadership?.entries || []).map(({ summary, themes, comment, physicianNotes }) => ({
-    report: { summary, themes, comment, physicianNotes },
+  return (leadership?.entries || []).map(({ periodKey, summary, themes, comment, physicianNotes }) => ({
+    kind: "leadership", periodKey, report: { summary, themes, comment, physicianNotes },
   }));
 }
 
