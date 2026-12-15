@@ -70,10 +70,11 @@ function renderSections(sections = [], options = {}) {
       const sources = section.charts?.find(chart => chart.id === "specialization-primary-sources");
       const counts = sources?.series[0]?.values;
       const coverage = section.metrics?.find(metric => metric.label === "Врачи с данными");
+      const repeats = section.metrics?.find(metric => metric.label === presentation.anchorRepeatLabel);
       const coverageNote = coverage?.note || (coverage && !counts?.every(Number.isFinite) ? `Данные есть у ${coverage.value} врачей.` : "");
       return `<section class="cloud-section" data-specialization-primary><h3>${esc(section.title)}</h3>${renderSectionNote(section.note, options)}
         ${coverageNote ? `<p class="small muted">${esc(coverageNote)}</p>` : ""}
-        ${presentation.specializationPrimarySummaryHtml(section.rows || [], counts)}
+        ${presentation.specializationPrimarySummaryHtml(section.rows || [], counts, { anchorRepeatCount: presentation.publishedReportCount(repeats?.value || "") })}
         ${renderCharts(section.charts?.filter(chart => chart !== sources), {
           ...options, renderValues: chart => chart.id === "specialization-primary" ? "" : chartTable(chart),
         })}</section>`;

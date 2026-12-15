@@ -440,17 +440,24 @@ test("cosmetology plans have editable monthly defaults and stay cleared after sa
   assert.equal(plan("Дека / Эрайзер").preliminary, false);
 });
 
-test("dismissed doctors are excluded from cloud credentials, pages and totals while Admin keeps their history", async () => {
+test("dismissed doctors are excluded from Admin reports and cloud publications while stored work reports remain", async () => {
   const context = fixtureContext();
   vm.runInContext(`DB.doctors = { d1: DB.doctors.d1, d2: DB.doctors.d2 };
-    DB.doctors.d2.dismissed = true;
     globalThis.adminBefore = aggregateDeptMonth("2026-03", "all").econ.sales;
+    DB.doctors.d2.dismissed = true;
+    invalidateMetricsCache({ doctors: ["d2"] });
+    globalThis.adminDoctors = personalDoctorsInMonth("2026-03");
+    globalThis.departmentDoctors = departmentDoctorRows("2026-03", "all").map(row => row.id);
+    globalThis.formerWorkReport = doctorHasDashboardData("d2", "2026-03");
     pdfTargetSource = () => aggregateDeptMonth("2026-03", "all").econ.sales;
     globalThis.viewerSales = viewerDashboardSource({tab:"department"}, "2026-03");
     globalThis.adminAfter = aggregateDeptMonth("2026-03", "all").econ.sales;`, context);
   assert.equal(context.adminBefore, 3000);
   assert.equal(context.viewerSales, 1000);
-  assert.equal(context.adminAfter, 3000);
+  assert.equal(context.adminAfter, 1000);
+  assert.deepEqual(Array.from(context.adminDoctors), ["d1"]);
+  assert.deepEqual(Array.from(context.departmentDoctors), ["d1"]);
+  assert.equal(context.formerWorkReport, true);
   const publication = bundle(await vm.runInContext("buildCloudPublicationPayload()", context));
   assert.deepEqual(Array.from(publication.doctors, doctor => doctor.doctorId), ["d1"]);
   assert.deepEqual(Array.from(publication.accounts, account => account.accountId), ["admin", "doctor:d1"]);

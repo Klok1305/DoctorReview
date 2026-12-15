@@ -1843,11 +1843,13 @@ function createWindow() {
               if (!archived?.textContent.includes(name) || !archived.textContent.includes('Вернуть в штат')
                 || viewerFullExportDoctorIds([month]).includes(id)) throw Error('Уволенный остался среди получателей');
               const adminSales = aggregateDeptMonth(month, specialization).econ.sales;
+              if (doctorsInMonth(month).includes(id) || personalDoctorsInMonth(month).includes(id)
+                || !doctorHasDashboardData(id, month)) throw Error('Неверный учёт уволенного сотрудника в Admin');
               const target = { tab: 'dept', departmentName: specialization, specializationName: specialization, deptFilter: specialization };
               const context = { scopeType: 'specialization', scopeId: specialization, periodKey: month, pageType: 'specialization' };
               const html = await composeViewerDashboardHtml(target, month, context, []);
               if (html.includes(name) || !html.includes(doctorName('d1'))) throw Error('Неверный список сотрудников в HTML специализации');
-              if (aggregateDeptMonth(month, specialization).econ.sales !== adminSales || !doctorsInMonth(month).includes(id)) {
+              if (aggregateDeptMonth(month, specialization).econ.sales !== adminSales) {
                 throw Error('Публикация изменила аналитику Admin');
               }
             } finally {
@@ -1855,7 +1857,7 @@ function createWindow() {
               UI.setDoctor = oldSelected;
               await switchTab('doctor');
             }
-            if (!viewerFullExportDoctorIds([month]).includes(id)) throw Error('Сотрудник не вернулся в публикацию');
+            if (!viewerFullExportDoctorIds([month]).includes(id) || !doctorsInMonth(month).includes(id)) throw Error('Сотрудник не вернулся в отчёты');
           })()`);
           const viewerPatientScreenshotPath = path.join(artifactRoot, "viewer-patient-register-smoke.png");
           const viewerPatientScreenshot = await mainWindow.webContents.executeJavaScript(`(async () => {

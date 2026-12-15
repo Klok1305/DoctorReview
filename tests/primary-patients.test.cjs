@@ -307,6 +307,41 @@ function departmentPrimaryFixture(c) {
   `, c);
 }
 
+test("Пациент Якорной is reported separately from primary counts, shares and registers", () => {
+  const c = context(); departmentPrimaryFixture(c);
+  vm.runInContext(`
+    DB.months['2026-01'].primaryPatients.perDoc.d1.patients.push(p('Якорный Тестовый', 1, 'Сайт'));
+    DB.months['2026-03'].primaryPatients.perDoc.d1.patients.push(
+      p('Якорный Тестовый', 1, 'Рекомендация'), p('  ЯКОРНЫЙ ТЕСТОВЫЙ ', 1, ' ПАЦИЕНТ  ЯКОРНОЙ '),
+      p('Другой Якорный', 1, 'Пациент Якорной', 0));
+    DB.months['2026-03'].primaryPatients.perDoc.d2.patients.push(p('Якорный Тестовый', 1, 'Сайт'));
+  `, c);
+  const summary = plain(vm.runInContext("doctorPrimaryPatients('d1', '2026-03')", c));
+  assert.equal(summary.current.total, 4);
+  assert.equal(summary.current.count, 1);
+  assert.equal(summary.current.share, 25);
+  assert.equal(summary.yearCount, 1);
+  assert.deepEqual(summary.patients.map(row => row.name), ["Общий Пациент"]);
+  assert.equal(summary.current.anchorRepeatCount, 2);
+  assert.equal(summary.anchorRepeatYearCount, 2);
+  const sources = plain(vm.runInContext("doctorPrimarySources(doctorPrimaryPatients('d1','2026-03'))", c));
+  for (const period of ["month", "year"]) assert.deepEqual(sources[period].counts, [1, 0, 0, 0, 0]);
+  const html = vm.runInContext("primaryPatientsReportHtml('d1','2026-03')", c);
+  assert.equal((html.match(/<b>«Пациент Якорной»<\/b> · 2 чел\. \(повторные\)/g) || []).length, 2);
+  assert.doesNotMatch(html, /Якорный Тестовый|Другой Якорный/);
+  const dept = plain(vm.runInContext("departmentPrimaryPatientsView('2026-03','Отделение А').current.primary", c));
+  assert.deepEqual(dept.byDoctor, { d1: 1, d2: 2 });
+  assert.equal(dept.anchorRepeatCount, 2);
+  assert.equal(dept.total, 2);
+  assert.deepEqual(dept.sourceCounts, [1, 1, 0, 0, 0]);
+  const departmentHtml = vm.runInContext("departmentPrimaryPatientsHtml(departmentPrimaryPatientsView('2026-03'), '2026-03', 'Отделение А')", c);
+  assert.match(departmentHtml, /data-anchor-repeat><b>«Пациент Якорной»<\/b> · 2 чел\./);
+  const report = plain(vm.runInContext("cloudDoctorReport('d1','2026-03',[])", c));
+  assert.doesNotThrow(() => validateCloudReport(report, { periodKey: '2026-03', doctorId: 'd1', title: 'Врач' }));
+  assert.match(renderCloudReport(report, 'Врач'), /«Пациент Якорной» за месяц<\/span><b class="val">2 чел\./);
+  assert.doesNotMatch(JSON.stringify(report), /Якорный Тестовый|Другой Якорный/);
+});
+
 test("department primary block deduplicates patients, respects departments and uses each month's doctors", () => {
   const c = context(); departmentPrimaryFixture(c);
   const activity = plain(vm.runInContext("departmentPrimaryPatientsView('2026-03', 'Отделение А')", c));
@@ -390,6 +425,13 @@ test("department primary block distinguishes missing, invalid and empty reports"
 
 test("department dashboard renders primary patients after the leaderboard and draws its chart", () => {
   const c = context(); departmentPrimaryFixture(c);
+  vm.runInContext(`DB.settings.departmentUsesSpecializations['Отделение А'] = true;
+    const m = DB.months['2026-03'];
+    m.vyrabotka.d2.items[0].sOwn = 350;
+    const client = name => ({ name, v: 1, r: 10, s: 100 });
+    for (const [id, names] of [['d1', ['Первый', 'Общий']], ['d2', ['Второй', 'Общий']], ['d3', ['Третий']]]) {
+      m.kb[id] = { 1: { clients: names.map(client) } };
+    }`, c);
   const controls = new Map();
   c.document.getElementById = id => {
     if (!controls.has(id)) controls.set(id, { innerHTML: '', disabled: false });
@@ -400,6 +442,11 @@ test("department dashboard renders primary patients after the leaderboard and dr
   const html = controls.get('departmentBody').innerHTML;
   assert.ok(html.indexOf('data-department-primary') > html.indexOf('doctor-score-leaderboard'));
   assert.match(html, /Итого по отделению<\/th><td class="num">2<\/td>/);
+  const profileTable = html.match(/id="tblDepartmentSpecs"[\s\S]*?<\/table>/)[0];
+  assert.match(profileTable, /<th scope="col" class="num">Средний<br>чек<\/th>/);
+  assert.match(profileTable, /<th scope="col" class="num">Первичка<br>3 мес\.<\/th>/);
+  assert.match(profileTable, /Итого по отделению<\/b><\/td><td class="num"><b>2<\/b><\/td><td class="num"><b>450 ₽<\/b><\/td><td class="num"><b>150 ₽<\/b>/);
+  assert.match(profileTable, /<td><b>X<\/b><\/td><td class="num">2<\/td><td class="num">450 ₽<\/td><td class="num">150 ₽<\/td>/);
   assert.equal(c.drawnPrimaryChart.id, 'department-primary');
   assert.deepEqual(Array.from(c.drawnPrimaryChart.series[0].values), [3,null,2]);
 });

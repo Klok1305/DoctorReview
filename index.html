@@ -1139,9 +1139,10 @@ label.fld > span { display: block; color: var(--muted); margin-bottom: 3px; }
 @media print {
   .department-year-scroll { overflow: visible; }
 }
-.department-profiles-table { min-width: 1760px; table-layout: fixed; }
+.department-profiles-table { min-width: 1492px; table-layout: fixed; }
 .department-profiles-table .department-profile-name-col { width: 190px; }
-.department-profiles-table .department-profile-value-col { width: 120px; }
+.department-profiles-table .department-profile-value-col { width: 96px; }
+.department-profiles-table .department-profile-ref-col { width: 150px; }
 .department-total-row td { background: var(--accent-soft); border-top: 2px solid #9dbcf3; border-bottom: 2px solid #9dbcf3; color: var(--ink); }
 .doctor-goals-summary { padding: 16px 18px; }
 .doctor-goals-summary:not(.card) { margin-top: 10px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }
@@ -3355,6 +3356,9 @@ function cleanupFioDisplay(raw) {
 }
 function doctorName(id) {
   return DB.doctors[id] ? DB.doctors[id].name : "?";
+}
+function doctorIsEmployed(id) {
+  return Boolean(DB.doctors[id]) && DB.doctors[id].dismissed !== true;
 }
 
 /* ---------- хранилище ---------- */
@@ -6515,9 +6519,11 @@ function primaryPatientRows(rows) {
   for (const row of rows || []) {
     const key = primaryPatientNameKey(row.name);
     if (!key) continue;
+    const anchorRepeat = primaryPatientNameKey(row.source) === "пациент якорной";
     const old = unique.get(key);
-    if (!old) unique.set(key, { ...row, key });
+    if (!old) unique.set(key, { ...row, key, anchorRepeat });
     else {
+      old.anchorRepeat ||= anchorRepeat;
       for (const field of ["visits", "revenue"]) old[field] = old[field] != null && row[field] != null ? old[field] + row[field] : null;
       for (const field of ["primary", "primaryClinic"]) old[field] = old[field] != null && row[field] != null ? Math.max(old[field], row[field]) : null;
       if (old.source && row.source && primaryPatientNameKey(old.source) !== primaryPatientNameKey(row.source)) old.sourceConflict = true;
@@ -6525,6 +6531,12 @@ function primaryPatientRows(rows) {
     }
   }
   return [...unique.values()];
+}
+function isPrimaryPatient(row) {
+  return !row.anchorRepeat && row.primary > 0;
+}
+function primaryPatientFlagsValid(rows) {
+  return rows != null && rows.every(row => row.anchorRepeat || (Number.isSafeInteger(row.primary) && row.primary >= 0));
 }
 function primaryPatientReferrals(docId, monthKey, patientName) {
   // Окна 3/6/12 перекрываются и не определяют месяц назначения. Берём только 1 мес.
@@ -6552,15 +6564,20 @@ function computeDoctorPrimaryPatients(docId, endMonth) {
   const rowsByMonth = new Map([...monthly].map(([month, data]) => [month, data ? primaryPatientRows(data.patients) : null]));
   const missingMonths = months.filter(month => !monthly.get(month));
   const currentRows = rowsByMonth.get(endMonth);
-  const primaryValid = rows => rows != null && rows.every(row => Number.isSafeInteger(row.primary) && row.primary >= 0);
+  const currentPrimary = currentRows?.filter(isPrimaryPatient);
   const current = currentRows == null ? null : {
-    total: currentRows.length, count: primaryValid(currentRows) ? currentRows.filter(row => row.primary > 0).length : null,
-    patients: currentRows.filter(row => row.primary > 0).map(row => ({ ...row, referral: primaryPatientReferrals(docId, endMonth, row.name) })),
+    total: currentRows.length, count: primaryPatientFlagsValid(currentRows) ? currentPrimary.length : null,
+    anchorRepeatCount: currentRows.filter(row => row.anchorRepeat).length,
+    patients: currentPrimary.map(row => ({ ...row, referral: primaryPatientReferrals(docId, endMonth, row.name) })),
   };
   if (current) current.share = current.total && current.count != null ? current.count / current.total * 100 : null;
+  const anchorRepeatKeys = new Set();
+  for (const rows of rowsByMonth.values()) for (const row of rows || []) {
+    if (row.anchorRepeat) anchorRepeatKeys.add(row.key);
+  }
   const cohort = new Map();
   for (const month of months) for (const row of rowsByMonth.get(month) || []) {
-    if (row.primary > 0 && !cohort.has(row.key)) cohort.set(row.key, { ...row, firstMonth: month });
+    if (isPrimaryPatient(row) && !anchorRepeatKeys.has(row.key) && !cohort.has(row.key)) cohort.set(row.key, { ...row, firstMonth: month });
   }
   const patients = [...cohort.values()].map(patient => {
     let observedVisits = 0, observedRevenue = 0, completeVisits = true, completeRevenue = true, referralsComplete = true;
@@ -6590,7 +6607,8 @@ function computeDoctorPrimaryPatients(docId, endMonth) {
   const hasData = months.some(month => monthly.get(month) != null);
   if (!hasData) for (const bucket of buckets) bucket.count = null;
   return { months, missingMonths, current, patients, buckets, yearCount: hasData ? patients.length : null,
-    incompletePrimaryMonths: months.filter(month => !primaryValid(rowsByMonth.get(month))),
+    anchorRepeatYearCount: hasData ? anchorRepeatKeys.size : null,
+    incompletePrimaryMonths: months.filter(month => !primaryPatientFlagsValid(rowsByMonth.get(month))),
     unknownVisits: patients.filter(patient => patient.visits == null || patient.visits < 1).length };
 }
 // Categories are explicit: unknown or conflicting labels keep their own denominator share.
@@ -6621,8 +6639,10 @@ function primarySourcesSummary(patients, available, complete = true) {
     unresolved: [...unresolved].map(([label, count]) => ({ label, count })) };
 }
 function doctorPrimarySources(summary) {
-  return { year: primarySourcesSummary(summary.patients, summary.yearCount != null, !summary.incompletePrimaryMonths.length),
-    month: primarySourcesSummary(summary.current?.patients || [], summary.current != null, summary.current?.count != null) };
+  return {
+    year: { ...primarySourcesSummary(summary.patients, summary.yearCount != null, !summary.incompletePrimaryMonths.length), anchorRepeatCount: summary.anchorRepeatYearCount },
+    month: { ...primarySourcesSummary(summary.current?.patients || [], summary.current != null, summary.current?.count != null), anchorRepeatCount: summary.current?.anchorRepeatCount ?? null },
+  };
 }
 
 function kbClientIdentity(client) {
@@ -7360,7 +7380,7 @@ function doctorsInMonth(monthKey) {
   const m = DB.months[monthKey];
   if (!m) return [];
   return Object.keys(m.vyrabotka || {})
-    .filter(id => (!viewerReportDoctorScope || viewerReportDoctorScope.has(id)) && doctorHasDashboardData(id, monthKey))
+    .filter(id => doctorIsEmployed(id) && (!viewerReportDoctorScope || viewerReportDoctorScope.has(id)) && doctorHasDashboardData(id, monthKey))
     .sort((a, b) => doctorName(a).localeCompare(doctorName(b), "ru"));
 }
 function coreDoctorsInMonth(monthKey) {
@@ -7373,7 +7393,7 @@ function personalDoctorsInMonth(monthKey) {
   const workDoctors = coreDoctorsInMonth(monthKey);
   if (viewerReportDoctorScope) return workDoctors;
   const reputationDoctors = Object.keys(DB.months[monthKey]?.manual6 || {})
-    .filter(id => Object.hasOwn(DB.doctors, id) && doctorHasReputationData(id, monthKey));
+    .filter(id => doctorIsEmployed(id) && doctorHasReputationData(id, monthKey));
   return [...new Set([...workDoctors, ...reputationDoctors])];
 }
 function doctorsForScopeInMonth(monthKey, scoped = false) {
@@ -7711,29 +7731,40 @@ function specializationActivityMonth(month, filter, subFilter, doctorIds, device
   if (!ids.length) return null;
 
   const source = DB.months[month].primaryPatients?.perDoc;
-  const patients = new Map(), primaryByDoctor = {};
+  const patients = new Map(), doctorPrimaryKeys = new Map();
   const isCount = value => Number.isSafeInteger(value) && value >= 0;
   for (const id of ids) {
     const report = source?.[id];
     const rows = Array.isArray(report?.patients) ? primaryPatientRows(report.patients) : null;
-    if (!rows?.every(row => isCount(row.primary))) {
-      primaryByDoctor[id] = null;
-      continue;
-    }
-    primaryByDoctor[id] = rows.filter(row => row.primary > 0).length;
+    if (!primaryPatientFlagsValid(rows)) continue;
+    const primaryKeys = [];
+    doctorPrimaryKeys.set(id, primaryKeys);
     for (const row of rows) {
-      const entry = patients.get(row.key) || { primary: false, visits: 0 };
-      entry.primary ||= row.primary > 0;
-      if (row.primary > 0 && (row.source || row.sourceConflict)) {
-        const category = primarySourceCategory(row);
-        entry.sourceCategory = entry.sourceCategory === undefined || entry.sourceCategory === category ? category : null;
+      const entry = patients.get(row.key) || { primary: false, anchorRepeat: false, visits: 0 };
+      entry.anchorRepeat ||= row.anchorRepeat;
+      if (isPrimaryPatient(row)) {
+        entry.primary = true;
+        primaryKeys.push(row.key);
+        if (row.source || row.sourceConflict) {
+          const category = primarySourceCategory(row);
+          entry.sourceCategory = entry.sourceCategory === undefined || entry.sourceCategory === category ? category : null;
+        }
       }
       entry.visits = entry.visits != null && isCount(row.visits) ? entry.visits + row.visits : null;
       patients.set(row.key, entry);
     }
   }
-  const primary = [...patients.values()].filter(patient => patient.primary);
-  const covered = ids.filter(id => primaryByDoctor[id] != null).length;
+  const primary = [], primaryByDoctor = {};
+  const covered = doctorPrimaryKeys.size;
+  let anchorRepeatCount = covered > 0 ? 0 : null;
+  for (const patient of patients.values()) {
+    if (patient.anchorRepeat) anchorRepeatCount++;
+    else if (patient.primary) primary.push(patient);
+  }
+  for (const id of ids) {
+    const keys = doctorPrimaryKeys.get(id);
+    primaryByDoctor[id] = keys ? keys.filter(key => !patients.get(key).anchorRepeat).length : null;
+  }
   const primaryTotal = covered > 0 ? primary.length : null;
   const sourceCounts = Array(5).fill(primaryTotal == null ? null : 0);
   if (primaryTotal != null) for (const patient of primary) sourceCounts[patient.sourceCategory ?? 4]++;
@@ -7753,7 +7784,7 @@ function specializationActivityMonth(month, filter, subFilter, doctorIds, device
     }
     devices = { byDoctor, items };
   }
-  const activity = { ids, devices, primary: { byDoctor: primaryByDoctor, total: primaryTotal, frequent, sourceCounts,
+  const activity = { ids, devices, primary: { byDoctor: primaryByDoctor, total: primaryTotal, frequent, sourceCounts, anchorRepeatCount,
     share: frequent != null && primaryTotal > 0 ? frequent / primaryTotal * 100 : null, covered } };
   cache?.set(key, activity);
   return activity;
@@ -8702,6 +8733,7 @@ function queueReportChart(id, element, config) {
   }
   const primarySourceGroups = ["Все рекомендации", "Интернет", "Агрегаторы", "Социальные сети", "Прочее"]
     .map((label, i) => ({ label, color: ["#16a34a", "#2563eb", "#7c3aed", "#d97706", "#94a3b8"][i] }));
+  const anchorRepeatLabel = "Пациент Якорной";
   const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
   const pct = value => Number.isFinite(value) ? number.format(value) + "%" : "—";
   function clientBaseShareCellHtml(share, count) {
@@ -8759,19 +8791,23 @@ function queueReportChart(id, element, config) {
     return `<section data-primary-sources><h3>Источники первичных пациентов</h3><div class="primary-source-charts">${[["year", `С начала ${year} года — ${month}`], ["month", `За последний месяц · ${month}`]].map(([key, period]) => {
       const data = sources[key];
       return `<div data-primary-source-period="${key}">${clientBaseCompositionHtml(data.counts, "", { groups: primarySourceGroups, title: period })}
+        ${anchorRepeatPatientsHtml(data.anchorRepeatCount)}
         ${!data.complete ? '<p class="notice blue">Неполные данные первичности: показаны только пациенты загруженных отчётов с подтверждённой первичностью.</p>' : ""}
         ${data.unresolved.length ? `<p class="small muted">Прочее: ${data.unresolved.map(item => `${escape(item.label)} — ${number.format(item.count)}`).join("; ")}. Эти пациенты входят в общее количество и знаменатель процентов.</p>` : ""}</div>`;
     }).join("")}</div></section>`;
   }
+  function anchorRepeatPatientsHtml(count) {
+    return count > 0 ? `<p class="small muted" data-anchor-repeat><b>«${anchorRepeatLabel}»</b> · ${number.format(count)} чел. (повторные)</p>` : "";
+  }
   const specializationSourceOrder = [0, 1, 3, 2, 4];
-  function specializationPrimarySourcesHtml(counts) {
+  function specializationPrimarySourcesHtml(counts, anchorRepeatCount) {
     const groups = specializationSourceOrder.map(index => ({ ...primarySourceGroups[index],
       label: index === 0 ? "Рекомендации" : index === 4 ? "Прочие" : primarySourceGroups[index].label }));
     return `<div class="specialization-primary-sources" data-specialization-primary-sources>${clientBaseCompositionHtml(specializationSourceOrder.map(index => counts[index]), "", {
       groups, title: "Источники первичных пациентов", missingText: "Для общей разбивки нужны данные по всем врачам выборки.",
-    })}</div>`;
+    })}${anchorRepeatPatientsHtml(anchorRepeatCount)}</div>`;
   }
-  function specializationPrimarySummaryHtml(rows, counts, { tableId = "tblSpecPrimary", totalLabel = null } = {}) {
+  function specializationPrimarySummaryHtml(rows, counts, { tableId = "tblSpecPrimary", totalLabel = null, anchorRepeatCount = null } = {}) {
     const lastRow = rows.at(-1);
     const total = lastRow && (lastRow[0] === totalLabel || /^Итого по (?:специализации|выборке)$/i.test(lastRow[0])) ? lastRow : null;
     const doctors = total ? rows.slice(0, -1) : rows;
@@ -8779,14 +8815,14 @@ function queueReportChart(id, element, config) {
       <table class="data specialization-primary-table" id="${escape(tableId)}"><thead><tr><th scope="col">Специалист</th><th scope="col" class="num">Первичных</th></tr></thead>
       <tbody>${doctors.map(([name, count]) => `<tr><td>${escape(name)}</td><td class="num">${escape(count)}</td></tr>`).join("")}</tbody>
       ${total ? `<tfoot><tr><th scope="row">${escape(total[0])}</th><td class="num">${escape(total[1])}</td></tr></tfoot>` : ""}</table>
-      ${counts ? specializationPrimarySourcesHtml(counts) : ""}</div>`;
+      ${counts ? specializationPrimarySourcesHtml(counts, anchorRepeatCount) : ""}</div>`;
   }
   function reportHelpHtml(body, title = "Справка о расчётах") {
     return body ? `<details class="report-help" data-report-help><summary>${escape(title)}</summary><div class="report-help-body">${body}</div></details>` : "";
   }
   const api = { tableHeaderLines, tableHeaderHtml, publishedDeviceMeasure, deviceHeatMaxima, deviceHeatCellHtml, deviceHeatLegendHtml, deviceMonthCardsHtml, splitDeviceHistoryCharts,
     deviceHistoryTableHtml, deviceHistoryDetailsHtml,
-    clientBaseGroups, overlappingClientBaseGroups, clientBaseDefinitionsHtml, primarySourceGroups, primarySourcesHtml, specializationSourceOrder, specializationPrimarySummaryHtml, periodValueStates,
+    clientBaseGroups, overlappingClientBaseGroups, clientBaseDefinitionsHtml, primarySourceGroups, primarySourcesHtml, anchorRepeatLabel, specializationSourceOrder, specializationPrimarySummaryHtml, periodValueStates,
     clientBaseShareTableHtml, clientBaseCompositionHtml, clientBaseShareCellHtml, clientBaseAveragesHtml, publishedReportCount, publishedClientBaseShare, reportHelpHtml };
   if (typeof module === "object" && module.exports) module.exports = api;
   root.klinvektReportPresentation = api;
@@ -8886,11 +8922,14 @@ function cloudDoctorReport(doctorId, monthKey, comments, includeComments = false
   });
   const primary = doctorPrimaryPatients(doctorId, monthKey);
   const sources = doctorPrimarySources(primary);
+  const { primarySourceGroups, anchorRepeatLabel } = globalThis.klinvektReportPresentation;
   report.vectors[4].sections.push({ title: "Источники первичных пациентов",
     note: `Проценты — от всех первичных за соответствующий период. Неоднозначные и неизвестные источники не распределяются. ${!sources.year.complete || !sources.month.complete ? "Неполные данные: показаны первичные из загруженных отчётов." : ""}`,
+    metrics: [["year", "с начала года"], ["month", "за месяц"]].filter(([key]) => sources[key].anchorRepeatCount > 0)
+      .map(([key, period]) => mobilePublicationMetric(`«${anchorRepeatLabel}» ${period}`, `${fmtNum(sources[key].anchorRepeatCount)} чел.`, "Повторные пациенты")),
     charts: [["year", `С начала ${monthKey.slice(0,4)} года — ${monthLabel(monthKey)}`], ["month", `За последний месяц · ${monthLabel(monthKey)}`]].map(([key, title]) => ({
-      id: `primary-sources-${key}`, title, type: "donut", unit: "чел.", labels: globalThis.klinvektReportPresentation.primarySourceGroups.map(group => group.label),
-      series: [{ label: "Первичные пациенты", values: sources[key].counts, colors: globalThis.klinvektReportPresentation.primarySourceGroups.map(group => group.color) }],
+      id: `primary-sources-${key}`, title, type: "donut", unit: "чел.", labels: primarySourceGroups.map(group => group.label),
+      series: [{ label: "Первичные пациенты", values: sources[key].counts, colors: primarySourceGroups.map(group => group.color) }],
     })),
   });
   report.vectors[4].sections.push({ title: "Первичные пациенты врача",
@@ -8987,16 +9026,17 @@ function cloudSpecializationActivitySections(activity) {
     deviceSections.push({ title: "Аппаратные методики по врачам", columns: ["Врач", "Аппарат", "Процедуры, шт.", "Выручка"], rows: doctorRows.slice(i, i + 500) });
   }
   if (deviceCharts.length) deviceSections.push({ title: SPECIALIZATION_DEVICE_TITLE, charts: deviceCharts });
-  const sourceGroups = globalThis.klinvektReportPresentation.primarySourceGroups;
+  const { primarySourceGroups, anchorRepeatLabel } = globalThis.klinvektReportPresentation;
   const primarySections = [{
     title: "Первичные пациенты", note: SPECIALIZATION_PRIMARY_NOTE,
     columns: ["Врач", "Первичных за месяц"],
     rows: [...ids.map(id => [doctorName(id), fmtNum(primary.byDoctor[id])]), ["Итого по специализации", fmtNum(primary.total)]],
-    metrics: [mobilePublicationMetric("Врачи с данными", `${primary.covered} из ${ids.length}`, specializationPrimaryCoverage(current))],
+    metrics: [mobilePublicationMetric("Врачи с данными", `${primary.covered} из ${ids.length}`, specializationPrimaryCoverage(current)),
+      ...(primary.anchorRepeatCount > 0 ? [mobilePublicationMetric(anchorRepeatLabel, fmtNum(primary.anchorRepeatCount))] : [])],
     charts: [...(primaryChart ? [primaryChart] : []), {
       id: "specialization-primary-sources", title: "Источники первичных пациентов", type: "donut", unit: "чел.",
-      labels: sourceGroups.map(group => group.label),
-      series: [{ label: "Первичные пациенты", values: primary.sourceCounts, colors: sourceGroups.map(group => group.color) }],
+      labels: primarySourceGroups.map(group => group.label),
+      series: [{ label: "Первичные пациенты", values: primary.sourceCounts, colors: primarySourceGroups.map(group => group.color) }],
     }],
   }];
   return { deviceSections, primarySections };
@@ -10428,16 +10468,35 @@ function renderDepartmentNow() {
   }).join("") + "</div>";
 
   const specRows = specs.map(spec => ({ spec, r: aggregateDeptMonth(mk, [spec]) })).filter(row => row.r);
+  const profileColumns = [
+    ["Врачей", r => fmtNum(r.doctors)],
+    ["Выручка", r => fmtMoney(r.econ.sales)],
+    ["Средний<br>чек", r => fmtMoney(r.econ.avgClient)],
+    ["С<br>перенаправлениями", r => fmtMoney(r.econ.revenueWithRef), "department-profile-ref-col"],
+    ["Доля<br>перенапр.", r => fmtPct(r.cross.crossShare)],
+    ["Первичка<br>3 мес.", r => fmtPct(r.loyalty.pvSlices[3]?.pct)],
+    ["Первичка<br>6 мес.", r => fmtPct(r.loyalty.pvSlices[6]?.pct)],
+    ["Общая<br>база", r => fmtNum(r.akb.primary?.total)],
+    ["Активные<br>лояльные", r => r.akb.primary ? clientBaseCountPctMarkup(r.akb.primary, "active") : ""],
+    ["Лояльные<br>спящие", r => r.akb.primary ? clientBaseCountPctMarkup(r.akb.primary, "loyalSleep") : ""],
+    ["Новые<br>в риске", r => r.akb.primary ? clientBaseCountPctMarkup(r.akb.primary, "newRisk") : ""],
+    ["Потерянные", r => r.akb.primary ? clientBaseCountPctMarkup(r.akb.primary, "lost") : ""],
+    ["Загрузка", r => fmtPct(r.loyalty.sched?.pct)],
+  ];
+  const profileCells = (r, bold = false) => profileColumns.map(([, format]) => {
+    const value = format(r);
+    return `<td class="num">${bold ? `<b>${value}</b>` : value}</td>`;
+  }).join("");
   html += `<div class="card"><h2>Итоги профилей внутри отделения за ${monthLabel(mk)} <span class="spacer"></span>${copyBtn("copyTable", "tblDepartmentSpecs")}</h2>
     <p class="small muted" style="margin-top:0">Пациенты объединяются по ID, а при его отсутствии — по нормализованному ФИО. Каждый пациент входит ровно в одну из четырёх групп. Если у разных врачей группы отличаются, приоритет: активные лояльные, лояльные спящие, новые в риске, потерянные. Пустая ячейка означает неполные данные или разные окна баз; ноль не подставляется.</p>
-    <div class="department-profiles-scroll"><table class="data department-profiles-table" id="tblDepartmentSpecs"><colgroup><col class="department-profile-name-col">${Array.from({ length: 12 }, () => '<col class="department-profile-value-col">').join("")}</colgroup><tr><th>Профиль</th><th class="num">Врачей</th><th class="num">Выручка</th><th class="num">С перенаправлениями</th><th class="num">Доля перенапр.</th><th class="num">Первичка 3 мес.</th><th class="num">Первичка 6 мес.</th><th class="num">Общая база</th><th class="num">Активные лояльные</th><th class="num">Лояльные спящие</th><th class="num">Новые в риске</th><th class="num">Потерянные</th><th class="num">Загрузка</th></tr>`;
-  const currentKb = current && current.akb.primary;
-  html += `<tr class="department-total-row"><td><b>Итого по ${UI.departmentFilter === "all" ? "всем отделениям" : "отделению"}</b></td><td class="num"><b>${fmtNum(current.doctors)}</b></td><td class="num"><b>${fmtMoney(current.econ.sales)}</b></td><td class="num"><b>${fmtMoney(current.econ.revenueWithRef)}</b></td><td class="num"><b>${fmtPct(current.cross.crossShare)}</b></td><td class="num"><b>${current.loyalty.pvSlices[3] ? fmtPct(current.loyalty.pvSlices[3].pct) : "—"}</b></td><td class="num"><b>${current.loyalty.pvSlices[6] ? fmtPct(current.loyalty.pvSlices[6].pct) : "—"}</b></td><td class="num"><b>${currentKb ? fmtNum(currentKb.total) : "—"}</b></td><td class="num"><b>${currentKb ? clientBaseCountPctMarkup(currentKb, "active") : ""}</b></td><td class="num"><b>${currentKb ? clientBaseCountPctMarkup(currentKb, "loyalSleep") : ""}</b></td><td class="num"><b>${currentKb ? clientBaseCountPctMarkup(currentKb, "newRisk") : ""}</b></td><td class="num"><b>${currentKb ? clientBaseCountPctMarkup(currentKb, "lost") : ""}</b></td><td class="num"><b>${current.loyalty.sched ? fmtPct(current.loyalty.sched.pct) : "—"}</b></td></tr>`;
-  for (const row of specRows) {
-    const r = row.r, kb = r && r.akb.primary;
-    html += `<tr><td><b>${esc(row.spec)}</b></td><td class="num">${r ? fmtNum(r.doctors) : "—"}</td><td class="num">${r ? fmtMoney(r.econ.sales) : "—"}</td><td class="num">${r ? fmtMoney(r.econ.revenueWithRef) : "—"}</td><td class="num">${r ? fmtPct(r.cross.crossShare) : "—"}</td><td class="num">${r && r.loyalty.pvSlices[3] ? fmtPct(r.loyalty.pvSlices[3].pct) : "—"}</td><td class="num">${r && r.loyalty.pvSlices[6] ? fmtPct(r.loyalty.pvSlices[6].pct) : "—"}</td><td class="num">${kb ? fmtNum(kb.total) : "—"}</td><td class="num">${kb ? clientBaseCountPctMarkup(kb, "active") : ""}</td><td class="num">${kb ? clientBaseCountPctMarkup(kb, "loyalSleep") : ""}</td><td class="num">${kb ? clientBaseCountPctMarkup(kb, "newRisk") : ""}</td><td class="num">${kb ? clientBaseCountPctMarkup(kb, "lost") : ""}</td><td class="num">${r && r.loyalty.sched ? fmtPct(r.loyalty.sched.pct) : "—"}</td></tr>`;
+    <div class="department-profiles-scroll"><table class="data department-profiles-table" id="tblDepartmentSpecs">
+    <colgroup><col class="department-profile-name-col">${profileColumns.map(([, , cls = "department-profile-value-col"]) => `<col class="${cls}">`).join("")}</colgroup>
+    <thead><tr><th scope="col">Профиль</th>${profileColumns.map(([heading]) => `<th scope="col" class="num">${heading}</th>`).join("")}</tr></thead><tbody>
+    <tr class="department-total-row"><td><b>Итого по ${UI.departmentFilter === "all" ? "всем отделениям" : "отделению"}</b></td>${profileCells(current, true)}</tr>`;
+  for (const { spec, r } of specRows) {
+    html += `<tr><td><b>${esc(spec)}</b></td>${profileCells(r)}</tr>`;
   }
-  html += "</table></div></div>";
+  html += "</tbody></table></div></div>";
 
   html += reputationReportHtml(scoreRows, mk, UI.departmentFilter === "all" ? "Клиника" : scope);
   html += `<div class="grid cols-2"><div class="card"><h2>Выручка за ${year} год <span class="spacer"></span>${copyBtn("copyChart", "chDepartmentRevenue", "график")}</h2><div class="chart-box"><canvas id="chDepartmentRevenue"></canvas></div></div>
@@ -10480,7 +10539,7 @@ function departmentPrimaryPatientsView(mk, departmentFilter = UI.departmentFilte
     const entry = specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, departmentFilter), []);
     if (!entry || entry.primary.covered === entry.ids.length) return entry;
     return { ...entry, primary: { ...entry.primary, total: null, frequent: null, share: null,
-      sourceCounts: entry.primary.sourceCounts.map(() => null) } };
+      sourceCounts: entry.primary.sourceCounts.map(() => null), anchorRepeatCount: null } };
   });
   const primaryChart = mobilePublicationChart("department-primary", "Первичные пациенты по месяцам", "line", months.map(monthLabel), [
     { label: "Первичные пациенты", color: "#2563eb", values: history.map(entry => entry?.primary.total ?? null) },
@@ -10502,7 +10561,7 @@ function departmentPrimaryPatientsHtml(activity, mk, scopeLabel) {
   return `<section class="card" data-department-primary aria-label="Первичные пациенты отделения">
     <h2>Первичные пациенты <span class="small muted">· ${esc(scopeLabel)} · ${monthLabel(mk)}</span><span class="spacer"></span>${copyBtn("copyTable", "tblDepartmentPrimary")}</h2>
     ${primary.covered < current.ids.length ? `<p class="notice blue">Данные есть у ${primary.covered} из ${current.ids.length} врачей. Для общего итога и источников нужны корректные месячные отчёты «Пациенты по врачам» по всем врачам выбранного отделения. Пропуски показаны как «—».</p>` : ""}
-    ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { tableId: "tblDepartmentPrimary", totalLabel })}
+    ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { tableId: "tblDepartmentPrimary", totalLabel, anchorRepeatCount: primary.anchorRepeatCount })}
     ${activity.primaryChart ? specializationTrendHtml(activity.primaryChart) : '<p class="small muted">Для графика нужны сопоставимые месячные отчёты «Пациенты по врачам».</p>'}
     ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE} 4+ — первичные пациенты, посетившие врачей этой группы больше трёх раз за тот же месяц.</p><p>Состав врачей определяется отдельно для каждого месяца с учётом выбранного отделения. Отсутствующие месяцы и неполные данные не считаются нулём.</p>`)}
   </section>`;
@@ -11020,7 +11079,7 @@ function renderDeptNow() {
     counts.push([UI.deptFilter === "all" ? "Итого по выборке" : "Итого по специализации", fmtNum(primary.total)]);
     html += `<div class="card" data-specialization-primary><h2>Первичные пациенты <span class="small muted">${monthLabel(mk)}</span><span class="spacer"></span>${copyBtn("copyTable", "tblSpecPrimary")}</h2>
       ${coverage ? `<p class="small muted">${esc(coverage)}</p>` : ""}
-      ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts)}
+      ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { anchorRepeatCount: primary.anchorRepeatCount })}
       ${activity.primaryChart ? specializationTrendHtml(activity.primaryChart) : '<p class="small muted">Для графика нужны сопоставимые месячные отчёты «Пациенты по врачам».</p>'}
       ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE}</p>`)}</div>`;
   }
@@ -12767,7 +12826,7 @@ function primaryPatientsReportHtml(docId, monthKey, { registry = true } = {}) {
       <div class="primary-patients-scroll"><table class="data" id="tblPrimaryYear"><thead><tr><th>ФИО пациента</th><th>Источник</th><th>Первый месяц</th><th class="num">Посещений с первого месяца</th><th class="num">Выручка с первого месяца</th><th>Направлялся к другим специалистам</th></tr></thead><tbody>
       ${summary.patients.map(patient => `<tr><td>${esc(patient.name)}</td><td>${esc(patient.source || "Не указан")}</td><td>${esc(monthLabel(patient.firstMonth))}</td><td class="num">${patient.visits == null ? `${fmtNum(patient.observedVisits)} · неполные данные` : fmtNum(patient.visits)}</td><td class="num">${patient.revenue == null ? `${fmtMoney(patient.observedRevenue)} · неполные данные` : fmtMoney(patient.revenue)}</td><td>${primaryReferralText(patient.referral)}${patient.referral.status ? `<div class="small muted">${esc(primaryReferralItemsText(patient.referral))}</div>` : ""}</td></tr>`).join("") || '<tr><td colspan="6">Первичных пациентов в загруженных месяцах нет.</td></tr>'}</tbody></table></div></details></div>`;
   }
-  return html + breakdown + globalThis.klinvektReportPresentation.reportHelpHtml(`<p>Первичный пациент впервые пришёл к выбранному врачу. Посещения и выручка считаются только у этого врача, с первого месяца пациента до ${esc(monthLabel(monthKey))} включительно.</p><p>В итогах 1 / 2 / 3+ учитывается и первое посещение. У тех, кто пришёл недавно, было меньше времени вернуться.</p><p>${esc(referralNote)}</p>`) + "</section>";
+  return html + breakdown + globalThis.klinvektReportPresentation.reportHelpHtml(`<p>Первичный пациент впервые пришёл к выбранному врачу. Пациенты с источником «Пациент Якорной» учитываются как повторные. Посещения и выручка первичных считаются у этого врача с первого месяца пациента до ${esc(monthLabel(monthKey))} включительно.</p><p>В итогах 1 / 2 / 3+ учитывается и первое посещение. У тех, кто пришёл недавно, было меньше времени вернуться.</p><p>${esc(referralNote)}</p>`) + "</section>";
 }
 function dynamicsHtml(dyn, blkId, title, subtitle, noteKey, detailTailHtml = "", includeOutcome = true, baseHistory = null) {
   if (!dyn || dyn.months.length < 1) return "";
@@ -15197,7 +15256,7 @@ function composeViewerReportHtml(rawHtml, context, comments) {
 }
 
 function isPublishableDoctor(doctorId) {
-  return Boolean(DB.doctors[doctorId]) && DB.doctors[doctorId].dismissed !== true;
+  return doctorIsEmployed(doctorId);
 }
 
 function viewerDashboardSource(target, periodKey) {
@@ -17275,6 +17334,9 @@ async function setDoctorDismissed(id, dismissed) {
   if (!await saveLocal({ doctors: [id] })) {
     if (previous === undefined) delete doctor.dismissed;
     else doctor.dismissed = previous;
+    invalidateMetricsCache({ doctors: [id] });
+    cancelSpecializationPreparation();
+    if (["department", "dept", "doctor", "leadership"].includes(UI.tab)) switchTab(UI.tab);
   } else {
     toast(dismissed ? "Сотрудник перенесён в раздел «Уволенные»" : "Сотрудник возвращён в штат");
   }

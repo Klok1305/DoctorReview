@@ -908,16 +908,35 @@ function renderDepartmentNow() {
   }).join("") + "</div>";
 
   const specRows = specs.map(spec => ({ spec, r: aggregateDeptMonth(mk, [spec]) })).filter(row => row.r);
+  const profileColumns = [
+    ["Врачей", r => fmtNum(r.doctors)],
+    ["Выручка", r => fmtMoney(r.econ.sales)],
+    ["Средний<br>чек", r => fmtMoney(r.econ.avgClient)],
+    ["С<br>перенаправлениями", r => fmtMoney(r.econ.revenueWithRef), "department-profile-ref-col"],
+    ["Доля<br>перенапр.", r => fmtPct(r.cross.crossShare)],
+    ["Первичка<br>3 мес.", r => fmtPct(r.loyalty.pvSlices[3]?.pct)],
+    ["Первичка<br>6 мес.", r => fmtPct(r.loyalty.pvSlices[6]?.pct)],
+    ["Общая<br>база", r => fmtNum(r.akb.primary?.total)],
+    ["Активные<br>лояльные", r => r.akb.primary ? clientBaseCountPctMarkup(r.akb.primary, "active") : ""],
+    ["Лояльные<br>спящие", r => r.akb.primary ? clientBaseCountPctMarkup(r.akb.primary, "loyalSleep") : ""],
+    ["Новые<br>в риске", r => r.akb.primary ? clientBaseCountPctMarkup(r.akb.primary, "newRisk") : ""],
+    ["Потерянные", r => r.akb.primary ? clientBaseCountPctMarkup(r.akb.primary, "lost") : ""],
+    ["Загрузка", r => fmtPct(r.loyalty.sched?.pct)],
+  ];
+  const profileCells = (r, bold = false) => profileColumns.map(([, format]) => {
+    const value = format(r);
+    return `<td class="num">${bold ? `<b>${value}</b>` : value}</td>`;
+  }).join("");
   html += `<div class="card"><h2>Итоги профилей внутри отделения за ${monthLabel(mk)} <span class="spacer"></span>${copyBtn("copyTable", "tblDepartmentSpecs")}</h2>
     <p class="small muted" style="margin-top:0">Пациенты объединяются по ID, а при его отсутствии — по нормализованному ФИО. Каждый пациент входит ровно в одну из четырёх групп. Если у разных врачей группы отличаются, приоритет: активные лояльные, лояльные спящие, новые в риске, потерянные. Пустая ячейка означает неполные данные или разные окна баз; ноль не подставляется.</p>
-    <div class="department-profiles-scroll"><table class="data department-profiles-table" id="tblDepartmentSpecs"><colgroup><col class="department-profile-name-col">${Array.from({ length: 12 }, () => '<col class="department-profile-value-col">').join("")}</colgroup><tr><th>Профиль</th><th class="num">Врачей</th><th class="num">Выручка</th><th class="num">С перенаправлениями</th><th class="num">Доля перенапр.</th><th class="num">Первичка 3 мес.</th><th class="num">Первичка 6 мес.</th><th class="num">Общая база</th><th class="num">Активные лояльные</th><th class="num">Лояльные спящие</th><th class="num">Новые в риске</th><th class="num">Потерянные</th><th class="num">Загрузка</th></tr>`;
-  const currentKb = current && current.akb.primary;
-  html += `<tr class="department-total-row"><td><b>Итого по ${UI.departmentFilter === "all" ? "всем отделениям" : "отделению"}</b></td><td class="num"><b>${fmtNum(current.doctors)}</b></td><td class="num"><b>${fmtMoney(current.econ.sales)}</b></td><td class="num"><b>${fmtMoney(current.econ.revenueWithRef)}</b></td><td class="num"><b>${fmtPct(current.cross.crossShare)}</b></td><td class="num"><b>${current.loyalty.pvSlices[3] ? fmtPct(current.loyalty.pvSlices[3].pct) : "—"}</b></td><td class="num"><b>${current.loyalty.pvSlices[6] ? fmtPct(current.loyalty.pvSlices[6].pct) : "—"}</b></td><td class="num"><b>${currentKb ? fmtNum(currentKb.total) : "—"}</b></td><td class="num"><b>${currentKb ? clientBaseCountPctMarkup(currentKb, "active") : ""}</b></td><td class="num"><b>${currentKb ? clientBaseCountPctMarkup(currentKb, "loyalSleep") : ""}</b></td><td class="num"><b>${currentKb ? clientBaseCountPctMarkup(currentKb, "newRisk") : ""}</b></td><td class="num"><b>${currentKb ? clientBaseCountPctMarkup(currentKb, "lost") : ""}</b></td><td class="num"><b>${current.loyalty.sched ? fmtPct(current.loyalty.sched.pct) : "—"}</b></td></tr>`;
-  for (const row of specRows) {
-    const r = row.r, kb = r && r.akb.primary;
-    html += `<tr><td><b>${esc(row.spec)}</b></td><td class="num">${r ? fmtNum(r.doctors) : "—"}</td><td class="num">${r ? fmtMoney(r.econ.sales) : "—"}</td><td class="num">${r ? fmtMoney(r.econ.revenueWithRef) : "—"}</td><td class="num">${r ? fmtPct(r.cross.crossShare) : "—"}</td><td class="num">${r && r.loyalty.pvSlices[3] ? fmtPct(r.loyalty.pvSlices[3].pct) : "—"}</td><td class="num">${r && r.loyalty.pvSlices[6] ? fmtPct(r.loyalty.pvSlices[6].pct) : "—"}</td><td class="num">${kb ? fmtNum(kb.total) : "—"}</td><td class="num">${kb ? clientBaseCountPctMarkup(kb, "active") : ""}</td><td class="num">${kb ? clientBaseCountPctMarkup(kb, "loyalSleep") : ""}</td><td class="num">${kb ? clientBaseCountPctMarkup(kb, "newRisk") : ""}</td><td class="num">${kb ? clientBaseCountPctMarkup(kb, "lost") : ""}</td><td class="num">${r && r.loyalty.sched ? fmtPct(r.loyalty.sched.pct) : "—"}</td></tr>`;
+    <div class="department-profiles-scroll"><table class="data department-profiles-table" id="tblDepartmentSpecs">
+    <colgroup><col class="department-profile-name-col">${profileColumns.map(([, , cls = "department-profile-value-col"]) => `<col class="${cls}">`).join("")}</colgroup>
+    <thead><tr><th scope="col">Профиль</th>${profileColumns.map(([heading]) => `<th scope="col" class="num">${heading}</th>`).join("")}</tr></thead><tbody>
+    <tr class="department-total-row"><td><b>Итого по ${UI.departmentFilter === "all" ? "всем отделениям" : "отделению"}</b></td>${profileCells(current, true)}</tr>`;
+  for (const { spec, r } of specRows) {
+    html += `<tr><td><b>${esc(spec)}</b></td>${profileCells(r)}</tr>`;
   }
-  html += "</table></div></div>";
+  html += "</tbody></table></div></div>";
 
   html += reputationReportHtml(scoreRows, mk, UI.departmentFilter === "all" ? "Клиника" : scope);
   html += `<div class="grid cols-2"><div class="card"><h2>Выручка за ${year} год <span class="spacer"></span>${copyBtn("copyChart", "chDepartmentRevenue", "график")}</h2><div class="chart-box"><canvas id="chDepartmentRevenue"></canvas></div></div>
@@ -960,7 +979,7 @@ function departmentPrimaryPatientsView(mk, departmentFilter = UI.departmentFilte
     const entry = specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, departmentFilter), []);
     if (!entry || entry.primary.covered === entry.ids.length) return entry;
     return { ...entry, primary: { ...entry.primary, total: null, frequent: null, share: null,
-      sourceCounts: entry.primary.sourceCounts.map(() => null) } };
+      sourceCounts: entry.primary.sourceCounts.map(() => null), anchorRepeatCount: null } };
   });
   const primaryChart = mobilePublicationChart("department-primary", "Первичные пациенты по месяцам", "line", months.map(monthLabel), [
     { label: "Первичные пациенты", color: "#2563eb", values: history.map(entry => entry?.primary.total ?? null) },
@@ -982,7 +1001,7 @@ function departmentPrimaryPatientsHtml(activity, mk, scopeLabel) {
   return `<section class="card" data-department-primary aria-label="Первичные пациенты отделения">
     <h2>Первичные пациенты <span class="small muted">· ${esc(scopeLabel)} · ${monthLabel(mk)}</span><span class="spacer"></span>${copyBtn("copyTable", "tblDepartmentPrimary")}</h2>
     ${primary.covered < current.ids.length ? `<p class="notice blue">Данные есть у ${primary.covered} из ${current.ids.length} врачей. Для общего итога и источников нужны корректные месячные отчёты «Пациенты по врачам» по всем врачам выбранного отделения. Пропуски показаны как «—».</p>` : ""}
-    ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { tableId: "tblDepartmentPrimary", totalLabel })}
+    ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { tableId: "tblDepartmentPrimary", totalLabel, anchorRepeatCount: primary.anchorRepeatCount })}
     ${activity.primaryChart ? specializationTrendHtml(activity.primaryChart) : '<p class="small muted">Для графика нужны сопоставимые месячные отчёты «Пациенты по врачам».</p>'}
     ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE} 4+ — первичные пациенты, посетившие врачей этой группы больше трёх раз за тот же месяц.</p><p>Состав врачей определяется отдельно для каждого месяца с учётом выбранного отделения. Отсутствующие месяцы и неполные данные не считаются нулём.</p>`)}
   </section>`;
@@ -1500,7 +1519,7 @@ function renderDeptNow() {
     counts.push([UI.deptFilter === "all" ? "Итого по выборке" : "Итого по специализации", fmtNum(primary.total)]);
     html += `<div class="card" data-specialization-primary><h2>Первичные пациенты <span class="small muted">${monthLabel(mk)}</span><span class="spacer"></span>${copyBtn("copyTable", "tblSpecPrimary")}</h2>
       ${coverage ? `<p class="small muted">${esc(coverage)}</p>` : ""}
-      ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts)}
+      ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { anchorRepeatCount: primary.anchorRepeatCount })}
       ${activity.primaryChart ? specializationTrendHtml(activity.primaryChart) : '<p class="small muted">Для графика нужны сопоставимые месячные отчёты «Пациенты по врачам».</p>'}
       ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE}</p>`)}</div>`;
   }
@@ -3247,7 +3266,7 @@ function primaryPatientsReportHtml(docId, monthKey, { registry = true } = {}) {
       <div class="primary-patients-scroll"><table class="data" id="tblPrimaryYear"><thead><tr><th>ФИО пациента</th><th>Источник</th><th>Первый месяц</th><th class="num">Посещений с первого месяца</th><th class="num">Выручка с первого месяца</th><th>Направлялся к другим специалистам</th></tr></thead><tbody>
       ${summary.patients.map(patient => `<tr><td>${esc(patient.name)}</td><td>${esc(patient.source || "Не указан")}</td><td>${esc(monthLabel(patient.firstMonth))}</td><td class="num">${patient.visits == null ? `${fmtNum(patient.observedVisits)} · неполные данные` : fmtNum(patient.visits)}</td><td class="num">${patient.revenue == null ? `${fmtMoney(patient.observedRevenue)} · неполные данные` : fmtMoney(patient.revenue)}</td><td>${primaryReferralText(patient.referral)}${patient.referral.status ? `<div class="small muted">${esc(primaryReferralItemsText(patient.referral))}</div>` : ""}</td></tr>`).join("") || '<tr><td colspan="6">Первичных пациентов в загруженных месяцах нет.</td></tr>'}</tbody></table></div></details></div>`;
   }
-  return html + breakdown + globalThis.klinvektReportPresentation.reportHelpHtml(`<p>Первичный пациент впервые пришёл к выбранному врачу. Посещения и выручка считаются только у этого врача, с первого месяца пациента до ${esc(monthLabel(monthKey))} включительно.</p><p>В итогах 1 / 2 / 3+ учитывается и первое посещение. У тех, кто пришёл недавно, было меньше времени вернуться.</p><p>${esc(referralNote)}</p>`) + "</section>";
+  return html + breakdown + globalThis.klinvektReportPresentation.reportHelpHtml(`<p>Первичный пациент впервые пришёл к выбранному врачу. Пациенты с источником «Пациент Якорной» учитываются как повторные. Посещения и выручка первичных считаются у этого врача с первого месяца пациента до ${esc(monthLabel(monthKey))} включительно.</p><p>В итогах 1 / 2 / 3+ учитывается и первое посещение. У тех, кто пришёл недавно, было меньше времени вернуться.</p><p>${esc(referralNote)}</p>`) + "</section>";
 }
 function dynamicsHtml(dyn, blkId, title, subtitle, noteKey, detailTailHtml = "", includeOutcome = true, baseHistory = null) {
   if (!dyn || dyn.months.length < 1) return "";
@@ -5677,7 +5696,7 @@ function composeViewerReportHtml(rawHtml, context, comments) {
 }
 
 function isPublishableDoctor(doctorId) {
-  return Boolean(DB.doctors[doctorId]) && DB.doctors[doctorId].dismissed !== true;
+  return doctorIsEmployed(doctorId);
 }
 
 function viewerDashboardSource(target, periodKey) {
@@ -7755,6 +7774,9 @@ async function setDoctorDismissed(id, dismissed) {
   if (!await saveLocal({ doctors: [id] })) {
     if (previous === undefined) delete doctor.dismissed;
     else doctor.dismissed = previous;
+    invalidateMetricsCache({ doctors: [id] });
+    cancelSpecializationPreparation();
+    if (["department", "dept", "doctor", "leadership"].includes(UI.tab)) switchTab(UI.tab);
   } else {
     toast(dismissed ? "Сотрудник перенесён в раздел «Уволенные»" : "Сотрудник возвращён в штат");
   }

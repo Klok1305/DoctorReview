@@ -1039,6 +1039,9 @@ function cleanupFioDisplay(raw) {
 function doctorName(id) {
   return DB.doctors[id] ? DB.doctors[id].name : "?";
 }
+function doctorIsEmployed(id) {
+  return Boolean(DB.doctors[id]) && DB.doctors[id].dismissed !== true;
+}
 
 /* ---------- хранилище ---------- */
 

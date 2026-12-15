@@ -1130,9 +1130,10 @@ label.fld > span { display: block; color: var(--muted); margin-bottom: 3px; }
 @media print {
   .department-year-scroll { overflow: visible; }
 }
-.department-profiles-table { min-width: 1760px; table-layout: fixed; }
+.department-profiles-table { min-width: 1492px; table-layout: fixed; }
 .department-profiles-table .department-profile-name-col { width: 190px; }
-.department-profiles-table .department-profile-value-col { width: 120px; }
+.department-profiles-table .department-profile-value-col { width: 96px; }
+.department-profiles-table .department-profile-ref-col { width: 150px; }
 .department-total-row td { background: var(--accent-soft); border-top: 2px solid #9dbcf3; border-bottom: 2px solid #9dbcf3; color: var(--ink); }
 .doctor-goals-summary { padding: 16px 18px; }
 .doctor-goals-summary:not(.card) { margin-top: 10px; border: 1px solid var(--line); border-radius: 9px; background: #fff; }

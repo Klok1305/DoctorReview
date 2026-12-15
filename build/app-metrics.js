@@ -558,9 +558,11 @@ function primaryPatientRows(rows) {
   for (const row of rows || []) {
     const key = primaryPatientNameKey(row.name);
     if (!key) continue;
+    const anchorRepeat = primaryPatientNameKey(row.source) === "пациент якорной";
     const old = unique.get(key);
-    if (!old) unique.set(key, { ...row, key });
+    if (!old) unique.set(key, { ...row, key, anchorRepeat });
     else {
+      old.anchorRepeat ||= anchorRepeat;
       for (const field of ["visits", "revenue"]) old[field] = old[field] != null && row[field] != null ? old[field] + row[field] : null;
       for (const field of ["primary", "primaryClinic"]) old[field] = old[field] != null && row[field] != null ? Math.max(old[field], row[field]) : null;
       if (old.source && row.source && primaryPatientNameKey(old.source) !== primaryPatientNameKey(row.source)) old.sourceConflict = true;
@@ -568,6 +570,12 @@ function primaryPatientRows(rows) {
     }
   }
   return [...unique.values()];
+}
+function isPrimaryPatient(row) {
+  return !row.anchorRepeat && row.primary > 0;
+}
+function primaryPatientFlagsValid(rows) {
+  return rows != null && rows.every(row => row.anchorRepeat || (Number.isSafeInteger(row.primary) && row.primary >= 0));
 }
 function primaryPatientReferrals(docId, monthKey, patientName) {
   // Окна 3/6/12 перекрываются и не определяют месяц назначения. Берём только 1 мес.
@@ -595,15 +603,20 @@ function computeDoctorPrimaryPatients(docId, endMonth) {
   const rowsByMonth = new Map([...monthly].map(([month, data]) => [month, data ? primaryPatientRows(data.patients) : null]));
   const missingMonths = months.filter(month => !monthly.get(month));
   const currentRows = rowsByMonth.get(endMonth);
-  const primaryValid = rows => rows != null && rows.every(row => Number.isSafeInteger(row.primary) && row.primary >= 0);
+  const currentPrimary = currentRows?.filter(isPrimaryPatient);
   const current = currentRows == null ? null : {
-    total: currentRows.length, count: primaryValid(currentRows) ? currentRows.filter(row => row.primary > 0).length : null,
-    patients: currentRows.filter(row => row.primary > 0).map(row => ({ ...row, referral: primaryPatientReferrals(docId, endMonth, row.name) })),
+    total: currentRows.length, count: primaryPatientFlagsValid(currentRows) ? currentPrimary.length : null,
+    anchorRepeatCount: currentRows.filter(row => row.anchorRepeat).length,
+    patients: currentPrimary.map(row => ({ ...row, referral: primaryPatientReferrals(docId, endMonth, row.name) })),
   };
   if (current) current.share = current.total && current.count != null ? current.count / current.total * 100 : null;
+  const anchorRepeatKeys = new Set();
+  for (const rows of rowsByMonth.values()) for (const row of rows || []) {
+    if (row.anchorRepeat) anchorRepeatKeys.add(row.key);
+  }
   const cohort = new Map();
   for (const month of months) for (const row of rowsByMonth.get(month) || []) {
-    if (row.primary > 0 && !cohort.has(row.key)) cohort.set(row.key, { ...row, firstMonth: month });
+    if (isPrimaryPatient(row) && !anchorRepeatKeys.has(row.key) && !cohort.has(row.key)) cohort.set(row.key, { ...row, firstMonth: month });
   }
   const patients = [...cohort.values()].map(patient => {
     let observedVisits = 0, observedRevenue = 0, completeVisits = true, completeRevenue = true, referralsComplete = true;
@@ -633,7 +646,8 @@ function computeDoctorPrimaryPatients(docId, endMonth) {
   const hasData = months.some(month => monthly.get(month) != null);
   if (!hasData) for (const bucket of buckets) bucket.count = null;
   return { months, missingMonths, current, patients, buckets, yearCount: hasData ? patients.length : null,
-    incompletePrimaryMonths: months.filter(month => !primaryValid(rowsByMonth.get(month))),
+    anchorRepeatYearCount: hasData ? anchorRepeatKeys.size : null,
+    incompletePrimaryMonths: months.filter(month => !primaryPatientFlagsValid(rowsByMonth.get(month))),
     unknownVisits: patients.filter(patient => patient.visits == null || patient.visits < 1).length };
 }
 // Categories are explicit: unknown or conflicting labels keep their own denominator share.
@@ -664,8 +678,10 @@ function primarySourcesSummary(patients, available, complete = true) {
     unresolved: [...unresolved].map(([label, count]) => ({ label, count })) };
 }
 function doctorPrimarySources(summary) {
-  return { year: primarySourcesSummary(summary.patients, summary.yearCount != null, !summary.incompletePrimaryMonths.length),
-    month: primarySourcesSummary(summary.current?.patients || [], summary.current != null, summary.current?.count != null) };
+  return {
+    year: { ...primarySourcesSummary(summary.patients, summary.yearCount != null, !summary.incompletePrimaryMonths.length), anchorRepeatCount: summary.anchorRepeatYearCount },
+    month: { ...primarySourcesSummary(summary.current?.patients || [], summary.current != null, summary.current?.count != null), anchorRepeatCount: summary.current?.anchorRepeatCount ?? null },
+  };
 }
 
 function kbClientIdentity(client) {
@@ -1403,7 +1419,7 @@ function doctorsInMonth(monthKey) {
   const m = DB.months[monthKey];
   if (!m) return [];
   return Object.keys(m.vyrabotka || {})
-    .filter(id => (!viewerReportDoctorScope || viewerReportDoctorScope.has(id)) && doctorHasDashboardData(id, monthKey))
+    .filter(id => doctorIsEmployed(id) && (!viewerReportDoctorScope || viewerReportDoctorScope.has(id)) && doctorHasDashboardData(id, monthKey))
     .sort((a, b) => doctorName(a).localeCompare(doctorName(b), "ru"));
 }
 function coreDoctorsInMonth(monthKey) {
@@ -1416,7 +1432,7 @@ function personalDoctorsInMonth(monthKey) {
   const workDoctors = coreDoctorsInMonth(monthKey);
   if (viewerReportDoctorScope) return workDoctors;
   const reputationDoctors = Object.keys(DB.months[monthKey]?.manual6 || {})
-    .filter(id => Object.hasOwn(DB.doctors, id) && doctorHasReputationData(id, monthKey));
+    .filter(id => doctorIsEmployed(id) && doctorHasReputationData(id, monthKey));
   return [...new Set([...workDoctors, ...reputationDoctors])];
 }
 function doctorsForScopeInMonth(monthKey, scoped = false) {
@@ -1754,29 +1770,40 @@ function specializationActivityMonth(month, filter, subFilter, doctorIds, device
   if (!ids.length) return null;
 
   const source = DB.months[month].primaryPatients?.perDoc;
-  const patients = new Map(), primaryByDoctor = {};
+  const patients = new Map(), doctorPrimaryKeys = new Map();
   const isCount = value => Number.isSafeInteger(value) && value >= 0;
   for (const id of ids) {
     const report = source?.[id];
     const rows = Array.isArray(report?.patients) ? primaryPatientRows(report.patients) : null;
-    if (!rows?.every(row => isCount(row.primary))) {
-      primaryByDoctor[id] = null;
-      continue;
-    }
-    primaryByDoctor[id] = rows.filter(row => row.primary > 0).length;
+    if (!primaryPatientFlagsValid(rows)) continue;
+    const primaryKeys = [];
+    doctorPrimaryKeys.set(id, primaryKeys);
     for (const row of rows) {
-      const entry = patients.get(row.key) || { primary: false, visits: 0 };
-      entry.primary ||= row.primary > 0;
-      if (row.primary > 0 && (row.source || row.sourceConflict)) {
-        const category = primarySourceCategory(row);
-        entry.sourceCategory = entry.sourceCategory === undefined || entry.sourceCategory === category ? category : null;
+      const entry = patients.get(row.key) || { primary: false, anchorRepeat: false, visits: 0 };
+      entry.anchorRepeat ||= row.anchorRepeat;
+      if (isPrimaryPatient(row)) {
+        entry.primary = true;
+        primaryKeys.push(row.key);
+        if (row.source || row.sourceConflict) {
+          const category = primarySourceCategory(row);
+          entry.sourceCategory = entry.sourceCategory === undefined || entry.sourceCategory === category ? category : null;
+        }
       }
       entry.visits = entry.visits != null && isCount(row.visits) ? entry.visits + row.visits : null;
       patients.set(row.key, entry);
     }
   }
-  const primary = [...patients.values()].filter(patient => patient.primary);
-  const covered = ids.filter(id => primaryByDoctor[id] != null).length;
+  const primary = [], primaryByDoctor = {};
+  const covered = doctorPrimaryKeys.size;
+  let anchorRepeatCount = covered > 0 ? 0 : null;
+  for (const patient of patients.values()) {
+    if (patient.anchorRepeat) anchorRepeatCount++;
+    else if (patient.primary) primary.push(patient);
+  }
+  for (const id of ids) {
+    const keys = doctorPrimaryKeys.get(id);
+    primaryByDoctor[id] = keys ? keys.filter(key => !patients.get(key).anchorRepeat).length : null;
+  }
   const primaryTotal = covered > 0 ? primary.length : null;
   const sourceCounts = Array(5).fill(primaryTotal == null ? null : 0);
   if (primaryTotal != null) for (const patient of primary) sourceCounts[patient.sourceCategory ?? 4]++;
@@ -1796,7 +1823,7 @@ function specializationActivityMonth(month, filter, subFilter, doctorIds, device
     }
     devices = { byDoctor, items };
   }
-  const activity = { ids, devices, primary: { byDoctor: primaryByDoctor, total: primaryTotal, frequent, sourceCounts,
+  const activity = { ids, devices, primary: { byDoctor: primaryByDoctor, total: primaryTotal, frequent, sourceCounts, anchorRepeatCount,
     share: frequent != null && primaryTotal > 0 ? frequent / primaryTotal * 100 : null, covered } };
   cache?.set(key, activity);
   return activity;

@@ -90,11 +90,14 @@ function cloudDoctorReport(doctorId, monthKey, comments, includeComments = false
   });
   const primary = doctorPrimaryPatients(doctorId, monthKey);
   const sources = doctorPrimarySources(primary);
+  const { primarySourceGroups, anchorRepeatLabel } = globalThis.klinvektReportPresentation;
   report.vectors[4].sections.push({ title: "Источники первичных пациентов",
     note: `Проценты — от всех первичных за соответствующий период. Неоднозначные и неизвестные источники не распределяются. ${!sources.year.complete || !sources.month.complete ? "Неполные данные: показаны первичные из загруженных отчётов." : ""}`,
+    metrics: [["year", "с начала года"], ["month", "за месяц"]].filter(([key]) => sources[key].anchorRepeatCount > 0)
+      .map(([key, period]) => mobilePublicationMetric(`«${anchorRepeatLabel}» ${period}`, `${fmtNum(sources[key].anchorRepeatCount)} чел.`, "Повторные пациенты")),
     charts: [["year", `С начала ${monthKey.slice(0,4)} года — ${monthLabel(monthKey)}`], ["month", `За последний месяц · ${monthLabel(monthKey)}`]].map(([key, title]) => ({
-      id: `primary-sources-${key}`, title, type: "donut", unit: "чел.", labels: globalThis.klinvektReportPresentation.primarySourceGroups.map(group => group.label),
-      series: [{ label: "Первичные пациенты", values: sources[key].counts, colors: globalThis.klinvektReportPresentation.primarySourceGroups.map(group => group.color) }],
+      id: `primary-sources-${key}`, title, type: "donut", unit: "чел.", labels: primarySourceGroups.map(group => group.label),
+      series: [{ label: "Первичные пациенты", values: sources[key].counts, colors: primarySourceGroups.map(group => group.color) }],
     })),
   });
   report.vectors[4].sections.push({ title: "Первичные пациенты врача",
@@ -191,16 +194,17 @@ function cloudSpecializationActivitySections(activity) {
     deviceSections.push({ title: "Аппаратные методики по врачам", columns: ["Врач", "Аппарат", "Процедуры, шт.", "Выручка"], rows: doctorRows.slice(i, i + 500) });
   }
   if (deviceCharts.length) deviceSections.push({ title: SPECIALIZATION_DEVICE_TITLE, charts: deviceCharts });
-  const sourceGroups = globalThis.klinvektReportPresentation.primarySourceGroups;
+  const { primarySourceGroups, anchorRepeatLabel } = globalThis.klinvektReportPresentation;
   const primarySections = [{
     title: "Первичные пациенты", note: SPECIALIZATION_PRIMARY_NOTE,
     columns: ["Врач", "Первичных за месяц"],
     rows: [...ids.map(id => [doctorName(id), fmtNum(primary.byDoctor[id])]), ["Итого по специализации", fmtNum(primary.total)]],
-    metrics: [mobilePublicationMetric("Врачи с данными", `${primary.covered} из ${ids.length}`, specializationPrimaryCoverage(current))],
+    metrics: [mobilePublicationMetric("Врачи с данными", `${primary.covered} из ${ids.length}`, specializationPrimaryCoverage(current)),
+      ...(primary.anchorRepeatCount > 0 ? [mobilePublicationMetric(anchorRepeatLabel, fmtNum(primary.anchorRepeatCount))] : [])],
     charts: [...(primaryChart ? [primaryChart] : []), {
       id: "specialization-primary-sources", title: "Источники первичных пациентов", type: "donut", unit: "чел.",
-      labels: sourceGroups.map(group => group.label),
-      series: [{ label: "Первичные пациенты", values: primary.sourceCounts, colors: sourceGroups.map(group => group.color) }],
+      labels: primarySourceGroups.map(group => group.label),
+      series: [{ label: "Первичные пациенты", values: primary.sourceCounts, colors: primarySourceGroups.map(group => group.color) }],
     }],
   }];
   return { deviceSections, primarySections };
