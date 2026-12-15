@@ -1808,8 +1808,21 @@ function createWindow() {
                   if (!instance || instance.data.labels.length !== 12 || !instance.data.labels[0].includes('Январь') || !instance.data.labels[11].includes('Декабрь') || instance.data.datasets.some(series => series.data[2] !== null || series.spanGaps === true)) throw Error('Admin QA: department graph omits calendar gaps: ' + key);
                 }
                 const partial = aggregateDeptMonth('2026-12', ['Косметология']);
+                const doctorRevenue = computeMetrics('d1', '2026-12').econ.sales;
+                const doctorPatients = reportClientBaseSummary('d1', '2026-12', 1).total;
+                const expectedCheck = doctorRevenue / doctorPatients;
                 const coverageNotice = document.querySelector('#departmentBody [data-aggregate-coverage]');
-                if (partial.econ.avgClient !== null || partial.traffic.patients !== null || partial.coverage.avgClient.coveredDoctors !== 1 || !coverageNotice || !coverageNotice.textContent.includes('1 из ' + partial.doctors + ' врачей')) throw Error('Admin QA: partial department ratios are misleading: ' + JSON.stringify(partial.coverage.avgClient));
+                const checkCell = document.querySelector('#tblDepartmentSpecs .department-total-row')?.cells[3];
+                if (partial.econ.avgClient !== expectedCheck || checkCell?.textContent !== fmtMoney(expectedCheck)
+                  || partial.traffic.patients !== null || partial.coverage.avgClient.coveredDoctors !== 1
+                  || !coverageNotice?.textContent.includes('1 из ' + partial.doctors + ' врачей')) {
+                  throw Error('Admin QA: average check must use only matched revenue and patients: ' + JSON.stringify(partial.coverage.avgClient));
+                }
+                const primarySection = document.querySelector('#departmentBody [data-department-primary]');
+                const missingPrimaryRow = [...primarySection.querySelectorAll('tbody tr')]
+                  .find(row => row.cells[0].textContent === doctorName('coverageQa'));
+                if (missingPrimaryRow?.cells[1]?.textContent !== '0' || !primarySection.querySelector('[data-primary-source-composition] svg')
+                  || !primarySection.querySelector('#btnDepartmentPrimaryXlsx')) throw Error('Admin QA: partial primary sources or Excel export missing');
                 if (!coverageNotice.getBoundingClientRect().width || !coverageNotice.getBoundingClientRect().height) throw Error('Admin QA: coverage notice is not visible');
                 coverageImage = await capture(coverageNotice);
               } finally {
