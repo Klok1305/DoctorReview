@@ -171,7 +171,9 @@
         : `<path d="M130,130 L${position(start, 112)} A112,112 0 ${sweep > Math.PI ? 1 : 0},1 ${position(angle, 112)} Z" fill="${groups[index].color}" stroke="#fff" stroke-width="2"><title>${escape(label)}</title></path>`;
       return shape + (value / total >= .05 ? `<text x="${position(start + sweep / 2, 74).split(",")[0]}" y="${position(start + sweep / 2, 74).split(",")[1]}" text-anchor="middle" dominant-baseline="middle" class="client-base-sector-label">${pct(value / total * 100)}</text>` : "");
     }).join("") : "";
-    return `<section class="client-base-composition" ${options.groups ? 'data-primary-source-composition' : 'data-client-base-composition'} data-client-base-values="${escape(JSON.stringify(values))}"><h3>${escape(title)}${period ? ` · ${escape(String(period))}` : ""}</h3>${total > 0 ? `<div class="client-base-pie-layout"><svg viewBox="0 0 260 260" role="img" aria-label="${escape(title)}"><title>${options.groups ? "Первичные пациенты" : "Клиентская база"}: ${number.format(total)} чел.</title>${sectors}</svg><ul class="client-base-pie-legend">${groups.map((group, index) => `<li><span class="client-base-pie-key" style="background:${group.color}"></span><span>${escape(group.label)}</span><b>${number.format(values[index])} чел.</b><strong>${pct(values[index] / total * 100)}</strong></li>`).join("")}</ul></div>` : `<p class="muted">${total === 0 ? (options.groups ? "В этом периоде первичных пациентов нет." : "В этом месяце пациентов нет.") : escape(options.missingText || "За выбранный период нет данных.")}</p>`}</section>`;
+    const showLegend = total > 0 || (total === 0 && options.showZeroCounts);
+    const legend = showLegend ? `<ul class="client-base-pie-legend">${groups.map((group, index) => `<li><span class="client-base-pie-key" style="background:${group.color}"></span><span>${escape(group.label)}</span><b>${number.format(values[index])} чел.</b>${total > 0 ? `<strong>${pct(values[index] / total * 100)}</strong>` : ""}</li>`).join("")}</ul>` : "";
+    return `<section class="client-base-composition" ${options.groups ? 'data-primary-source-composition' : 'data-client-base-composition'} data-client-base-values="${escape(JSON.stringify(values))}"><h3>${escape(title)}${period ? ` · ${escape(String(period))}` : ""}</h3>${total > 0 ? `<div class="client-base-pie-layout"><svg viewBox="0 0 260 260" role="img" aria-label="${escape(title)}"><title>${options.groups ? "Первичные пациенты" : "Клиентская база"}: ${number.format(total)} чел.</title>${sectors}</svg>${legend}</div>` : `<p class="muted">${total === 0 ? (options.groups ? "В этом периоде первичных пациентов нет." : "В этом месяце пациентов нет.") : escape(options.missingText || "За выбранный период нет данных.")}</p>${legend}`}</section>`;
   }
   function primarySourcesHtml(sources, month, year) {
     return `<section data-primary-sources><h3>Источники первичных пациентов</h3><div class="primary-source-charts">${[["year", `С начала ${year} года — ${month}`], ["month", `За последний месяц · ${month}`]].map(([key, period]) => {
@@ -186,14 +188,16 @@
     return count > 0 ? `<p class="small muted" data-anchor-repeat><b>«${anchorRepeatLabel}»</b> · ${number.format(count)} чел. (повторные)</p>` : "";
   }
   const specializationSourceOrder = [0, 1, 3, 2, 4];
-  function specializationPrimarySourcesHtml(counts, anchorRepeatCount) {
-    const groups = specializationSourceOrder.map(index => ({ ...primarySourceGroups[index],
+  function specializationPrimarySourceGroups() {
+    return specializationSourceOrder.map(index => ({ ...primarySourceGroups[index],
       label: index === 0 ? "Рекомендации" : index === 4 ? "Прочие" : primarySourceGroups[index].label }));
+  }
+  function specializationPrimarySourcesHtml(counts, anchorRepeatCount, showZeroCounts) {
     return `<div class="specialization-primary-sources" data-specialization-primary-sources>${clientBaseCompositionHtml(specializationSourceOrder.map(index => counts[index]), "", {
-      groups, title: "Источники первичных пациентов", missingText: "Для общей разбивки нужны данные по всем врачам выборки.",
+      groups: specializationPrimarySourceGroups(), showZeroCounts, title: "Источники первичных пациентов", missingText: "Для общей разбивки нужны данные по всем врачам выборки.",
     })}${anchorRepeatPatientsHtml(anchorRepeatCount)}</div>`;
   }
-  function specializationPrimarySummaryHtml(rows, counts, { tableId = "tblSpecPrimary", totalLabel = null, anchorRepeatCount = null } = {}) {
+  function specializationPrimarySummaryHtml(rows, counts, { tableId = "tblSpecPrimary", totalLabel = null, anchorRepeatCount = null, showZeroCounts = false } = {}) {
     const lastRow = rows.at(-1);
     const total = lastRow && (lastRow[0] === totalLabel || /^Итого по (?:специализации|выборке)$/i.test(lastRow[0])) ? lastRow : null;
     const doctors = total ? rows.slice(0, -1) : rows;
@@ -201,14 +205,14 @@
       <table class="data specialization-primary-table" id="${escape(tableId)}"><thead><tr><th scope="col">Специалист</th><th scope="col" class="num">Первичных</th></tr></thead>
       <tbody>${doctors.map(([name, count]) => `<tr><td>${escape(name)}</td><td class="num">${escape(count)}</td></tr>`).join("")}</tbody>
       ${total ? `<tfoot><tr><th scope="row">${escape(total[0])}</th><td class="num">${escape(total[1])}</td></tr></tfoot>` : ""}</table>
-      ${counts ? specializationPrimarySourcesHtml(counts, anchorRepeatCount) : ""}</div>`;
+      ${counts ? specializationPrimarySourcesHtml(counts, anchorRepeatCount, showZeroCounts) : ""}</div>`;
   }
   function reportHelpHtml(body, title = "Справка о расчётах") {
     return body ? `<details class="report-help" data-report-help><summary>${escape(title)}</summary><div class="report-help-body">${body}</div></details>` : "";
   }
   const api = { tableHeaderLines, tableHeaderHtml, publishedDeviceMeasure, deviceHeatMaxima, deviceHeatCellHtml, deviceHeatLegendHtml, deviceMonthCardsHtml, splitDeviceHistoryCharts,
     deviceHistoryTableHtml, deviceHistoryDetailsHtml,
-    clientBaseGroups, overlappingClientBaseGroups, clientBaseDefinitionsHtml, primarySourceGroups, primarySourcesHtml, anchorRepeatLabel, specializationSourceOrder, specializationPrimarySummaryHtml, periodValueStates,
+    clientBaseGroups, overlappingClientBaseGroups, clientBaseDefinitionsHtml, primarySourceGroups, primarySourcesHtml, anchorRepeatLabel, specializationSourceOrder, specializationPrimarySourceGroups, specializationPrimarySummaryHtml, periodValueStates,
     clientBaseShareTableHtml, clientBaseCompositionHtml, clientBaseShareCellHtml, clientBaseAveragesHtml, publishedReportCount, publishedClientBaseShare, reportHelpHtml };
   if (typeof module === "object" && module.exports) module.exports = api;
   root.klinvektReportPresentation = api;

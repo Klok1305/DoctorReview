@@ -4650,13 +4650,17 @@ function parseVyrabotka(rows, info, ws) {
 
   const readSums = r => {
     if (juneFmt) {
+      const services = parseRuNumber(r[cols.sUsl]), goods = parseRuNumber(r[cols.sTov]);
+      const referredServices = parseRuNumber(r[cols.sUslRef]), referredGoods = parseRuNumber(r[cols.sTovRef]);
       return {
-        sOwn: (parseRuNumber(r[cols.sUsl]) || 0) + (parseRuNumber(r[cols.sTov]) || 0),
-        sRef: (parseRuNumber(r[cols.sUslRef]) || 0) + (parseRuNumber(r[cols.sTovRef]) || 0),
-        goods: (parseRuNumber(r[cols.sTov]) || 0) > 0 || (parseRuNumber(r[cols.sTovRef]) || 0) > 0,
+        sOwn: (services || 0) + (goods || 0),
+        sRef: (referredServices || 0) + (referredGoods || 0),
+        goods: goods > 0 || referredGoods > 0,
+        revenueMissing: ![services, goods, referredServices, referredGoods].some(Number.isFinite),
       };
     }
-    return { sOwn: parseRuNumber(r[cols.sum]) || 0, sRef: 0, goods: false };
+    const sum = parseRuNumber(r[cols.sum]);
+    return { sOwn: sum || 0, sRef: 0, goods: false, revenueMissing: !Number.isFinite(sum) };
   };
 
   let result = null, checked = false;
@@ -4718,6 +4722,7 @@ function buildItemsApril(data, cols, nomenCol, info, readSums) {
         n: nomen, q: q || 0,
         sOwn: isRefForm ? 0 : sums.sOwn,
         sRef: (isRefForm ? sums.sOwn : 0) + sums.sRef,
+        ...(sums.revenueMissing ? { revenueMissing: true } : {}),
         goods: sums.goods || sectionGoods,
       });
       continue;
@@ -4765,6 +4770,7 @@ function buildItemsJune(data, cols, readSums, info, getLv) {
           n: row.a, q: q || 0,
           sOwn: isRefForm ? 0 : sums.sOwn,
           sRef: (isRefForm ? sums.sOwn : 0) + sums.sRef,
+          ...(sums.revenueMissing ? { revenueMissing: true } : {}),
           goods: sums.goods,
         });
       } else if (lv < maxLv) {
@@ -4791,6 +4797,7 @@ function buildItemsJune(data, cols, readSums, info, getLv) {
         cat, n: a, q: q || 0,
         sOwn: isRefForm ? 0 : sums.sOwn,
         sRef: (isRefForm ? sums.sOwn : 0) + sums.sRef,
+        ...(sums.revenueMissing ? { revenueMissing: true } : {}),
         goods: sums.goods,
       });
       continue;
@@ -7804,7 +7811,7 @@ function aggregateDeptMonthRaw(mk, deptFilter, subFilter = "all", doctorIds = nu
   const avg = get => { const xs = rs.map(get).filter(v => v != null && !isNaN(v)); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null; };
   const coverage = {};
   const completeFor = (key, accepts) => {
-    const missingDoctors = records.filter(({ r }) => !accepts(r)).map(({ id }) => id);
+    const missingDoctors = records.filter(({ id, r }) => !accepts(r, id)).map(({ id }) => id);
     coverage[key] = { coveredDoctors: records.length - missingDoctors.length, expectedDoctors: records.length, complete: !missingDoctors.length, missingDoctors };
     return coverage[key].complete;
   };
@@ -7823,6 +7830,21 @@ function aggregateDeptMonthRaw(mk, deptFilter, subFilter = "all", doctorIds = nu
   const refSum = sum(r => r.econ.refRevenue);
   const visits = completeFor("visits", r => Number.isFinite(r.traffic.visits)) ? sum(r => r.traffic.visits) : null;
   const patients = completeFor("patients", r => Number.isFinite(r.traffic.patients)) && unique1 ? unique1.total : null;
+  // The Department tab passes a list of profiles. Its average check uses the
+  // same set of doctors for revenue and for the deduplicated patient base.
+  const departmentProfiles = Array.isArray(deptFilter);
+  let avgClient;
+  if (departmentProfiles) {
+    const canCalculateCheck = (r, id) => Number.isFinite(r.econ.sales) && Number.isFinite(r.traffic.patients)
+      && DB.months[mk].vyrabotka[id]?.items?.some(item => item.revenueMissing !== true && (Number.isFinite(item.sOwn) || Number.isFinite(item.sRef)));
+    const complete = completeFor("avgClient", canCalculateCheck);
+    const included = complete ? records : records.filter(({ id, r }) => canCalculateCheck(r, id));
+    const checkSales = complete ? sales : included.reduce((total, { r }) => total + r.econ.sales, 0);
+    const checkBase = complete ? unique1 : mergeClientBaseSummaries(included.map(({ id }) => reportClientBaseSummary(id, mk, 1)).filter(Boolean), included.length);
+    avgClient = checkBase?.total > 0 ? checkSales / checkBase.total : 0;
+  } else {
+    avgClient = ratio("avgClient", r => r.econ.sales, r => r.traffic.patients, sales, patients);
+  }
   const visits12 = unique12 ? unique12.visits : null;
   const patients12 = unique12 ? unique12.total : null;
   const expSum = sum(r => r.extras.vy ? r.extras.vy.expertShareSum : null);
@@ -7895,8 +7917,8 @@ function aggregateDeptMonthRaw(mk, deptFilter, subFilter = "all", doctorIds = nu
   // «виртуальный r» отделения
   return {
     econ: {
-      sales, refRevenue: refSum, revenueWithRef: withRef,
-      avgClient: ratio("avgClient", r => r.econ.sales, r => r.traffic.patients, sales, patients),
+      sales: departmentProfiles ? sales ?? 0 : sales, refRevenue: refSum, revenueWithRef: withRef,
+      avgClient,
       avgClientRef: ratio("avgClientRef", r => r.econ.revenueWithRef, r => r.traffic.patients, withRef, patients),
       avgVisit: ratio("avgVisit", r => r.econ.sales, r => r.traffic.visits, sales, visits),
     },
@@ -8785,7 +8807,9 @@ function queueReportChart(id, element, config) {
         : `<path d="M130,130 L${position(start, 112)} A112,112 0 ${sweep > Math.PI ? 1 : 0},1 ${position(angle, 112)} Z" fill="${groups[index].color}" stroke="#fff" stroke-width="2"><title>${escape(label)}</title></path>`;
       return shape + (value / total >= .05 ? `<text x="${position(start + sweep / 2, 74).split(",")[0]}" y="${position(start + sweep / 2, 74).split(",")[1]}" text-anchor="middle" dominant-baseline="middle" class="client-base-sector-label">${pct(value / total * 100)}</text>` : "");
     }).join("") : "";
-    return `<section class="client-base-composition" ${options.groups ? 'data-primary-source-composition' : 'data-client-base-composition'} data-client-base-values="${escape(JSON.stringify(values))}"><h3>${escape(title)}${period ? ` · ${escape(String(period))}` : ""}</h3>${total > 0 ? `<div class="client-base-pie-layout"><svg viewBox="0 0 260 260" role="img" aria-label="${escape(title)}"><title>${options.groups ? "Первичные пациенты" : "Клиентская база"}: ${number.format(total)} чел.</title>${sectors}</svg><ul class="client-base-pie-legend">${groups.map((group, index) => `<li><span class="client-base-pie-key" style="background:${group.color}"></span><span>${escape(group.label)}</span><b>${number.format(values[index])} чел.</b><strong>${pct(values[index] / total * 100)}</strong></li>`).join("")}</ul></div>` : `<p class="muted">${total === 0 ? (options.groups ? "В этом периоде первичных пациентов нет." : "В этом месяце пациентов нет.") : escape(options.missingText || "За выбранный период нет данных.")}</p>`}</section>`;
+    const showLegend = total > 0 || (total === 0 && options.showZeroCounts);
+    const legend = showLegend ? `<ul class="client-base-pie-legend">${groups.map((group, index) => `<li><span class="client-base-pie-key" style="background:${group.color}"></span><span>${escape(group.label)}</span><b>${number.format(values[index])} чел.</b>${total > 0 ? `<strong>${pct(values[index] / total * 100)}</strong>` : ""}</li>`).join("")}</ul>` : "";
+    return `<section class="client-base-composition" ${options.groups ? 'data-primary-source-composition' : 'data-client-base-composition'} data-client-base-values="${escape(JSON.stringify(values))}"><h3>${escape(title)}${period ? ` · ${escape(String(period))}` : ""}</h3>${total > 0 ? `<div class="client-base-pie-layout"><svg viewBox="0 0 260 260" role="img" aria-label="${escape(title)}"><title>${options.groups ? "Первичные пациенты" : "Клиентская база"}: ${number.format(total)} чел.</title>${sectors}</svg>${legend}</div>` : `<p class="muted">${total === 0 ? (options.groups ? "В этом периоде первичных пациентов нет." : "В этом месяце пациентов нет.") : escape(options.missingText || "За выбранный период нет данных.")}</p>${legend}`}</section>`;
   }
   function primarySourcesHtml(sources, month, year) {
     return `<section data-primary-sources><h3>Источники первичных пациентов</h3><div class="primary-source-charts">${[["year", `С начала ${year} года — ${month}`], ["month", `За последний месяц · ${month}`]].map(([key, period]) => {
@@ -8800,14 +8824,16 @@ function queueReportChart(id, element, config) {
     return count > 0 ? `<p class="small muted" data-anchor-repeat><b>«${anchorRepeatLabel}»</b> · ${number.format(count)} чел. (повторные)</p>` : "";
   }
   const specializationSourceOrder = [0, 1, 3, 2, 4];
-  function specializationPrimarySourcesHtml(counts, anchorRepeatCount) {
-    const groups = specializationSourceOrder.map(index => ({ ...primarySourceGroups[index],
+  function specializationPrimarySourceGroups() {
+    return specializationSourceOrder.map(index => ({ ...primarySourceGroups[index],
       label: index === 0 ? "Рекомендации" : index === 4 ? "Прочие" : primarySourceGroups[index].label }));
+  }
+  function specializationPrimarySourcesHtml(counts, anchorRepeatCount, showZeroCounts) {
     return `<div class="specialization-primary-sources" data-specialization-primary-sources>${clientBaseCompositionHtml(specializationSourceOrder.map(index => counts[index]), "", {
-      groups, title: "Источники первичных пациентов", missingText: "Для общей разбивки нужны данные по всем врачам выборки.",
+      groups: specializationPrimarySourceGroups(), showZeroCounts, title: "Источники первичных пациентов", missingText: "Для общей разбивки нужны данные по всем врачам выборки.",
     })}${anchorRepeatPatientsHtml(anchorRepeatCount)}</div>`;
   }
-  function specializationPrimarySummaryHtml(rows, counts, { tableId = "tblSpecPrimary", totalLabel = null, anchorRepeatCount = null } = {}) {
+  function specializationPrimarySummaryHtml(rows, counts, { tableId = "tblSpecPrimary", totalLabel = null, anchorRepeatCount = null, showZeroCounts = false } = {}) {
     const lastRow = rows.at(-1);
     const total = lastRow && (lastRow[0] === totalLabel || /^Итого по (?:специализации|выборке)$/i.test(lastRow[0])) ? lastRow : null;
     const doctors = total ? rows.slice(0, -1) : rows;
@@ -8815,14 +8841,14 @@ function queueReportChart(id, element, config) {
       <table class="data specialization-primary-table" id="${escape(tableId)}"><thead><tr><th scope="col">Специалист</th><th scope="col" class="num">Первичных</th></tr></thead>
       <tbody>${doctors.map(([name, count]) => `<tr><td>${escape(name)}</td><td class="num">${escape(count)}</td></tr>`).join("")}</tbody>
       ${total ? `<tfoot><tr><th scope="row">${escape(total[0])}</th><td class="num">${escape(total[1])}</td></tr></tfoot>` : ""}</table>
-      ${counts ? specializationPrimarySourcesHtml(counts, anchorRepeatCount) : ""}</div>`;
+      ${counts ? specializationPrimarySourcesHtml(counts, anchorRepeatCount, showZeroCounts) : ""}</div>`;
   }
   function reportHelpHtml(body, title = "Справка о расчётах") {
     return body ? `<details class="report-help" data-report-help><summary>${escape(title)}</summary><div class="report-help-body">${body}</div></details>` : "";
   }
   const api = { tableHeaderLines, tableHeaderHtml, publishedDeviceMeasure, deviceHeatMaxima, deviceHeatCellHtml, deviceHeatLegendHtml, deviceMonthCardsHtml, splitDeviceHistoryCharts,
     deviceHistoryTableHtml, deviceHistoryDetailsHtml,
-    clientBaseGroups, overlappingClientBaseGroups, clientBaseDefinitionsHtml, primarySourceGroups, primarySourcesHtml, anchorRepeatLabel, specializationSourceOrder, specializationPrimarySummaryHtml, periodValueStates,
+    clientBaseGroups, overlappingClientBaseGroups, clientBaseDefinitionsHtml, primarySourceGroups, primarySourcesHtml, anchorRepeatLabel, specializationSourceOrder, specializationPrimarySourceGroups, specializationPrimarySummaryHtml, periodValueStates,
     clientBaseShareTableHtml, clientBaseCompositionHtml, clientBaseShareCellHtml, clientBaseAveragesHtml, publishedReportCount, publishedClientBaseShare, reportHelpHtml };
   if (typeof module === "object" && module.exports) module.exports = api;
   root.klinvektReportPresentation = api;
@@ -10488,7 +10514,7 @@ function renderDepartmentNow() {
     return `<td class="num">${bold ? `<b>${value}</b>` : value}</td>`;
   }).join("");
   html += `<div class="card"><h2>Итоги профилей внутри отделения за ${monthLabel(mk)} <span class="spacer"></span>${copyBtn("copyTable", "tblDepartmentSpecs")}</h2>
-    <p class="small muted" style="margin-top:0">Пациенты объединяются по ID, а при его отсутствии — по нормализованному ФИО. Каждый пациент входит ровно в одну из четырёх групп. Если у разных врачей группы отличаются, приоритет: активные лояльные, лояльные спящие, новые в риске, потерянные. Пустая ячейка означает неполные данные или разные окна баз; ноль не подставляется.</p>
+    <p class="small muted" style="margin-top:0">Средний чек рассчитывается по врачам с данными о выручке и пациентах. Пациенты объединяются по ID, а при его отсутствии — по нормализованному ФИО. Каждый пациент входит ровно в одну из четырёх групп. Если у разных врачей группы отличаются, приоритет: активные лояльные, лояльные спящие, новые в риске, потерянные. Пустая ячейка означает неполные данные или разные окна баз.</p>
     <div class="department-profiles-scroll"><table class="data department-profiles-table" id="tblDepartmentSpecs">
     <colgroup><col class="department-profile-name-col">${profileColumns.map(([, , cls = "department-profile-value-col"]) => `<col class="${cls}">`).join("")}</colgroup>
     <thead><tr><th scope="col">Профиль</th>${profileColumns.map(([heading]) => `<th scope="col" class="num">${heading}</th>`).join("")}</tr></thead><tbody>
@@ -10508,6 +10534,7 @@ function renderDepartmentNow() {
   html += "</table></div></div>";
 
   document.getElementById("departmentBody").innerHTML = html;
+  document.getElementById("btnDepartmentPrimaryXlsx")?.addEventListener("click", () => exportDepartmentPrimaryXlsx(primaryActivity, mk, scope));
   renderDepartmentCharts(history, defs);
   if (primaryActivity.primaryChart) renderSpecializationTrend(primaryActivity.primaryChart);
 }
@@ -10538,8 +10565,11 @@ function departmentPrimaryPatientsView(mk, departmentFilter = UI.departmentFilte
   const history = months.map(month => {
     const entry = specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, departmentFilter), []);
     if (!entry || entry.primary.covered === entry.ids.length) return entry;
-    return { ...entry, primary: { ...entry.primary, total: null, frequent: null, share: null,
-      sourceCounts: entry.primary.sourceCounts.map(() => null), anchorRepeatCount: null } };
+    const primary = entry.primary;
+    const byDoctor = Object.fromEntries(entry.ids.map(id => [id, primary.byDoctor[id] ?? 0]));
+    return { ...entry, primary: { ...primary, byDoctor, total: primary.total ?? 0,
+      frequent: primary.covered ? primary.frequent : 0, sourceCounts: primary.sourceCounts.map(count => count ?? 0),
+      anchorRepeatCount: primary.anchorRepeatCount ?? 0 } };
   });
   const primaryChart = mobilePublicationChart("department-primary", "Первичные пациенты по месяцам", "line", months.map(monthLabel), [
     { label: "Первичные пациенты", color: "#2563eb", values: history.map(entry => entry?.primary.total ?? null) },
@@ -10550,21 +10580,59 @@ function departmentPrimaryPatientsView(mk, departmentFilter = UI.departmentFilte
     totalLabel: departmentFilter === "all" ? "Итого по всем отделениям" : "Итого по отделению" };
 }
 
+function departmentPrimaryRows(activity) {
+  const { ids, primary } = activity.current;
+  return [...ids.map(id => [doctorName(id), primary.byDoctor[id]]), [activity.totalLabel, primary.total]];
+}
+
 function departmentPrimaryPatientsHtml(activity, mk, scopeLabel) {
   const current = activity.current;
   if (!current) return "";
   const primary = current.primary;
   const presentation = globalThis.klinvektReportPresentation;
-  const totalLabel = activity.totalLabel;
-  const counts = current.ids.map(id => [doctorName(id), fmtNum(primary.byDoctor[id])]);
-  counts.push([totalLabel, fmtNum(primary.total)]);
+  const counts = departmentPrimaryRows(activity).map(([name, count]) => [name, fmtNum(count)]);
   return `<section class="card" data-department-primary aria-label="Первичные пациенты отделения">
-    <h2>Первичные пациенты <span class="small muted">· ${esc(scopeLabel)} · ${monthLabel(mk)}</span><span class="spacer"></span>${copyBtn("copyTable", "tblDepartmentPrimary")}</h2>
-    ${primary.covered < current.ids.length ? `<p class="notice blue">Данные есть у ${primary.covered} из ${current.ids.length} врачей. Для общего итога и источников нужны корректные месячные отчёты «Пациенты по врачам» по всем врачам выбранного отделения. Пропуски показаны как «—».</p>` : ""}
-    ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { tableId: "tblDepartmentPrimary", totalLabel, anchorRepeatCount: primary.anchorRepeatCount })}
+    <h2>Первичные пациенты <span class="small muted">· ${esc(scopeLabel)} · ${monthLabel(mk)}</span><span class="spacer"></span><button type="button" class="btn mini no-print" id="btnDepartmentPrimaryXlsx">Выгрузить Excel</button>${copyBtn("copyTable", "tblDepartmentPrimary")}</h2>
+    ${primary.covered < current.ids.length ? `<p class="notice blue">Данные есть у ${primary.covered} из ${current.ids.length} врачей. Врачи без корректного месячного отчёта «Пациенты по врачам» учтены с нулём.</p>` : ""}
+    ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { tableId: "tblDepartmentPrimary", totalLabel: activity.totalLabel, anchorRepeatCount: primary.anchorRepeatCount, showZeroCounts: true })}
     ${activity.primaryChart ? specializationTrendHtml(activity.primaryChart) : '<p class="small muted">Для графика нужны сопоставимые месячные отчёты «Пациенты по врачам».</p>'}
-    ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE} 4+ — первичные пациенты, посетившие врачей этой группы больше трёх раз за тот же месяц.</p><p>Состав врачей определяется отдельно для каждого месяца с учётом выбранного отделения. Отсутствующие месяцы и неполные данные не считаются нулём.</p>`)}
+    ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE} 4+ — первичные пациенты, посетившие врачей этой группы больше трёх раз за тот же месяц.</p><p>Состав врачей определяется отдельно для каждого месяца с учётом выбранного отделения. На графике месяцы без данных по отделению остаются пустыми.</p>`)}
   </section>`;
+}
+
+async function exportDepartmentPrimaryXlsx(activity, mk, scopeLabel) {
+  if (!activity.current) return;
+  let batch = null;
+  try {
+    loadBundledLibrary("lib-xlsx", "XLSX");
+    const { primary } = activity.current;
+    const presentation = globalThis.klinvektReportPresentation;
+    const workbook = XLSX.utils.book_new();
+    const append = (name, header, rows) => {
+      const sheet = XLSX.utils.aoa_to_sheet([[scopeLabel, monthLabel(mk)], header, ...rows]);
+      sheet["!cols"] = [{ wch: 46 }, { wch: 20 }];
+      XLSX.utils.book_append_sheet(workbook, sheet, name);
+    };
+    append("По специалистам", ["Специалист", "Первичных"], departmentPrimaryRows(activity));
+    const sources = presentation.specializationPrimarySourceGroups().map(({ label }, index) =>
+      [label, primary.sourceCounts[presentation.specializationSourceOrder[index]]]);
+    append("Источники", ["Источник", "Первичных"], [...sources, ["Итого", primary.total]]);
+    const safeScope = scopeLabel.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").slice(0, 100);
+    const fileName = `Первичные пациенты_${mk}_${safeScope}.xlsx`;
+    if (DESKTOP_API) {
+      const bytes = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+      batch = await DESKTOP_API.beginExport({ month: mk, kind: "department-primary", requestedFiles: 1 });
+      await DESKTOP_API.writeExportFile({ token: batch.token, fileName, bytes: new Uint8Array(bytes) });
+      const result = await DESKTOP_API.finishExport({ token: batch.token, failures: [] });
+      toast(`Таблица сохранена: ${result.outputDir}`);
+      return;
+    }
+    XLSX.writeFile(workbook, fileName);
+    toast(`Файл ${fileName} скачан`);
+  } catch (error) {
+    if (batch) await DESKTOP_API.abortExport(batch.token).catch(() => {});
+    toast("Не удалось выгрузить первичных пациентов: " + error.message, true);
+  }
 }
 
 function doctorAverageScoreToMonth(docId, mk) {

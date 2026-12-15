@@ -381,8 +381,12 @@ test("specializations count missing doctors as zero, deduplicate available patie
   assert.deepEqual(april.primaryChart.series[0].values, [4, null, 2, null]);
   assert.deepEqual(april.current.primary.sourceCounts, [null, null, null, null, null]);
   const department = plain(vm.runInContext("departmentPrimaryPatientsView('2026-03','all')", c));
-  assert.equal(department.current.primary.total, null);
-  assert.equal(department.current.primary.byDoctor.d3, null);
+  assert.equal(department.current.primary.total, 2);
+  assert.equal(department.current.primary.byDoctor.d3, 0);
+  assert.deepEqual(department.current.primary.sourceCounts, [1, 1, 0, 0, 0]);
+  const departmentApril = plain(vm.runInContext("departmentPrimaryPatientsView('2026-04','all')", c));
+  assert.deepEqual(departmentApril.primaryChart.series[0].values, [4, null, 2, 0]);
+  assert.deepEqual(departmentApril.current.primary.sourceCounts, [0, 0, 0, 0, 0]);
 });
 
 test("a missing or invalid doctor does not hide a valid zero or contribute unverified patients", () => {
@@ -401,29 +405,31 @@ test("a missing or invalid doctor does not hide a valid zero or contribute unver
   assert.equal(view.primaryChart.series[0].values.at(-1), 0);
 });
 
-test("department primary block distinguishes missing, invalid and empty reports", () => {
+test("department primary block counts missing, invalid and empty reports as zero", () => {
   const c = context(); departmentPrimaryFixture(c);
   vm.runInContext("delete DB.months['2026-03'].primaryPatients.perDoc.d2;", c);
   let activity = plain(vm.runInContext("departmentPrimaryPatientsView('2026-03')", c));
-  assert.equal(activity.current.primary.total, null);
-  assert.equal(activity.current.primary.byDoctor.d2, null);
-  assert.deepEqual(activity.current.primary.sourceCounts, [null,null,null,null,null]);
-  assert.deepEqual(activity.primaryChart.series[0].values, [3,null,null]);
+  assert.equal(activity.current.primary.total, 1);
+  assert.equal(activity.current.primary.byDoctor.d2, 0);
+  assert.deepEqual(activity.current.primary.sourceCounts, [1,0,0,0,0]);
+  assert.deepEqual(activity.primaryChart.series[0].values, [3,null,1]);
   let html = vm.runInContext("departmentPrimaryPatientsHtml(departmentPrimaryPatientsView('2026-03'), '2026-03', 'Отделение А')", c);
   assert.match(html, /Данные есть у 1 из 2 врачей/);
-  assert.match(html, /Итого по отделению<\/th><td class="num">—<\/td>/);
+  assert.match(html, /Итого по отделению<\/th><td class="num">1<\/td>/);
+  assert.match(html, /data-primary-source-composition[\s\S]*<svg/);
   vm.runInContext("DB.months['2026-03'].primaryPatients.perDoc.d2 = {patients:[{name:'Ошибка',primary:null,visits:1}]};", c);
-  assert.equal(vm.runInContext("departmentPrimaryPatientsView('2026-03').current.primary.total", c), null);
+  assert.equal(vm.runInContext("departmentPrimaryPatientsView('2026-03').current.primary.total", c), 1);
   vm.runInContext("for (const id of ['d1','d2']) DB.months['2026-03'].primaryPatients.perDoc[id] = {patients:[]};", c);
   activity = plain(vm.runInContext("departmentPrimaryPatientsView('2026-03')", c));
   assert.equal(activity.current.primary.total, 0);
   assert.deepEqual(activity.primaryChart.series[0].values, [3,null,0]);
   html = vm.runInContext("departmentPrimaryPatientsHtml(departmentPrimaryPatientsView('2026-03'), '2026-03', 'Отделение А')", c);
   assert.match(html, /В этом периоде первичных пациентов нет/);
+  assert.equal((html.match(/<b>0 чел\.<\/b>/g) || []).length, 5);
   assert.doesNotMatch(html, /Данные есть у/);
 });
 
-test("department dashboard renders primary patients after the leaderboard and draws its chart", () => {
+test("department dashboard renders primary patients, draws its chart and exports numeric counts", async t => {
   const c = context(); departmentPrimaryFixture(c);
   vm.runInContext(`DB.settings.departmentUsesSpecializations['Отделение А'] = true;
     const m = DB.months['2026-03'];
@@ -433,8 +439,10 @@ test("department dashboard renders primary patients after the leaderboard and dr
       m.kb[id] = { 1: { clients: names.map(client) } };
     }`, c);
   const controls = new Map();
+  let download;
   c.document.getElementById = id => {
-    if (!controls.has(id)) controls.set(id, { innerHTML: '', disabled: false });
+    if (!controls.has(id)) controls.set(id, { innerHTML: '', disabled: false,
+      addEventListener: (_event, handler) => { if (id === 'btnDepartmentPrimaryXlsx') download = handler; } });
     return controls.get(id);
   };
   vm.runInContext(`renderDepartmentCharts = () => {}; renderSpecializationTrend = spec => { globalThis.drawnPrimaryChart = spec; };
@@ -449,6 +457,44 @@ test("department dashboard renders primary patients after the leaderboard and dr
   assert.match(profileTable, /<td><b>X<\/b><\/td><td class="num">2<\/td><td class="num">450 ₽<\/td><td class="num">150 ₽<\/td>/);
   assert.equal(c.drawnPrimaryChart.id, 'department-primary');
   assert.deepEqual(Array.from(c.drawnPrimaryChart.series[0].values), [3,null,2]);
+
+  vm.runInContext(`loadBundledLibrary = () => {}; toast = () => {};
+    delete m.primaryPatients.perDoc.d2;
+    renderDepartmentNow();`, c);
+  assert.match(controls.get('departmentBody').innerHTML, /btnDepartmentPrimaryXlsx[^>]*>Выгрузить Excel/);
+  const writeFile = t.mock.method(XLSX, 'writeFile', (workbook, name) => {
+    assert.equal(name, 'Первичные пациенты_2026-03_Отделение А.xlsx');
+    const saved = XLSX.read(XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }), { type: 'buffer' });
+    const rows = sheet => XLSX.utils.sheet_to_json(saved.Sheets[sheet], { header: 1 });
+    assert.deepEqual(rows('По специалистам').slice(2), [['Врач 0', 1], ['Врач 1', 0], ['Итого по отделению', 1]]);
+    const sources = rows('Источники').slice(2);
+    assert.deepEqual(sources.map(([, count]) => count), [1, 0, 0, 0, 0, 1]);
+    assert.equal(sources[0][0], 'Рекомендации');
+    assert.doesNotMatch(JSON.stringify(saved.Sheets), /Общий Пациент/);
+  });
+  await download();
+  assert.equal(writeFile.mock.callCount(), 1);
+  assert.equal(writeFile.mock.calls[0].error, undefined);
+
+  vm.runInContext(`const revenueRows = [
+      ['Форма участия', null, null, null, 'Количество', 'Сумма'],
+      ['Специализация', null, null, 'Номенклатура'],
+      ['Приемы', null, null, 'Прием', 1, null],
+      ['Итого', null, null, null, 1, null],
+    ];
+    m.vyrabotka.d2 = parseVyrabotka(revenueRows, { otborName: 'Врач 1' }, {});
+    clearMetricsCache(); renderDepartmentNow();`, c);
+  assert.match(controls.get('departmentBody').innerHTML,
+    /Итого по отделению<\/b><\/td><td class="num"><b>2<\/b><\/td><td class="num"><b>100 ₽<\/b><\/td><td class="num"><b>50 ₽<\/b>/);
+  vm.runInContext(`revenueRows[2][5] = 0;
+    m.vyrabotka.d2 = parseVyrabotka(revenueRows, { otborName: 'Врач 1' }, {});
+    clearMetricsCache(); renderDepartmentNow();`, c);
+  assert.match(controls.get('departmentBody').innerHTML,
+    /Итого по отделению<\/b><\/td><td class="num"><b>2<\/b><\/td><td class="num"><b>100 ₽<\/b><\/td><td class="num"><b>33 ₽<\/b>/);
+  vm.runInContext(`m.vyrabotka.d1.items = []; m.vyrabotka.d2.items = [];
+    clearMetricsCache(); renderDepartmentNow();`, c);
+  assert.match(controls.get('departmentBody').innerHTML,
+    /Итого по отделению<\/b><\/td><td class="num"><b>2<\/b><\/td><td class="num"><b>0 ₽<\/b><\/td><td class="num"><b>0 ₽<\/b>/);
 });
 
 test("reputation defaults to total reviews descending, then name and ID; scores and missing totals do not reorder it", () => {

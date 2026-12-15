@@ -1843,7 +1843,7 @@ function aggregateDeptMonthRaw(mk, deptFilter, subFilter = "all", doctorIds = nu
   const avg = get => { const xs = rs.map(get).filter(v => v != null && !isNaN(v)); return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : null; };
   const coverage = {};
   const completeFor = (key, accepts) => {
-    const missingDoctors = records.filter(({ r }) => !accepts(r)).map(({ id }) => id);
+    const missingDoctors = records.filter(({ id, r }) => !accepts(r, id)).map(({ id }) => id);
     coverage[key] = { coveredDoctors: records.length - missingDoctors.length, expectedDoctors: records.length, complete: !missingDoctors.length, missingDoctors };
     return coverage[key].complete;
   };
@@ -1862,6 +1862,21 @@ function aggregateDeptMonthRaw(mk, deptFilter, subFilter = "all", doctorIds = nu
   const refSum = sum(r => r.econ.refRevenue);
   const visits = completeFor("visits", r => Number.isFinite(r.traffic.visits)) ? sum(r => r.traffic.visits) : null;
   const patients = completeFor("patients", r => Number.isFinite(r.traffic.patients)) && unique1 ? unique1.total : null;
+  // The Department tab passes a list of profiles. Its average check uses the
+  // same set of doctors for revenue and for the deduplicated patient base.
+  const departmentProfiles = Array.isArray(deptFilter);
+  let avgClient;
+  if (departmentProfiles) {
+    const canCalculateCheck = (r, id) => Number.isFinite(r.econ.sales) && Number.isFinite(r.traffic.patients)
+      && DB.months[mk].vyrabotka[id]?.items?.some(item => item.revenueMissing !== true && (Number.isFinite(item.sOwn) || Number.isFinite(item.sRef)));
+    const complete = completeFor("avgClient", canCalculateCheck);
+    const included = complete ? records : records.filter(({ id, r }) => canCalculateCheck(r, id));
+    const checkSales = complete ? sales : included.reduce((total, { r }) => total + r.econ.sales, 0);
+    const checkBase = complete ? unique1 : mergeClientBaseSummaries(included.map(({ id }) => reportClientBaseSummary(id, mk, 1)).filter(Boolean), included.length);
+    avgClient = checkBase?.total > 0 ? checkSales / checkBase.total : 0;
+  } else {
+    avgClient = ratio("avgClient", r => r.econ.sales, r => r.traffic.patients, sales, patients);
+  }
   const visits12 = unique12 ? unique12.visits : null;
   const patients12 = unique12 ? unique12.total : null;
   const expSum = sum(r => r.extras.vy ? r.extras.vy.expertShareSum : null);
@@ -1934,8 +1949,8 @@ function aggregateDeptMonthRaw(mk, deptFilter, subFilter = "all", doctorIds = nu
   // «виртуальный r» отделения
   return {
     econ: {
-      sales, refRevenue: refSum, revenueWithRef: withRef,
-      avgClient: ratio("avgClient", r => r.econ.sales, r => r.traffic.patients, sales, patients),
+      sales: departmentProfiles ? sales ?? 0 : sales, refRevenue: refSum, revenueWithRef: withRef,
+      avgClient,
       avgClientRef: ratio("avgClientRef", r => r.econ.revenueWithRef, r => r.traffic.patients, withRef, patients),
       avgVisit: ratio("avgVisit", r => r.econ.sales, r => r.traffic.visits, sales, visits),
     },

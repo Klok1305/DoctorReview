@@ -60,7 +60,8 @@ test("report Worker matches direct metrics, calendar gaps, partial coverage and 
     const groupPrepared = await prepare(vm.runInContext("reportWorkerSnapshot(DB,Object.keys(DB.doctors))", c), { tab: "department", filter, month: "2026-03" });
     c.prepared = groupPrepared; vm.runInContext("clearMetricsCache();adoptReportCalculations(prepared)", c);
     assert.deepEqual(plain(vm.runInContext("aggregateDeptMonth('2026-01',filter)", c)), expectedGroup);
-    assert.equal(expectedGroup.econ.avgClient, null, "partial base stays unavailable");
+    assert.equal(expectedGroup.econ.avgClient, Array.isArray(filter) ? 2000 / 120 : null);
+    assert.equal(expectedGroup.traffic.patients, null, "partial monthly patient base stays unavailable");
   }
   vm.runInContext("DB.settings.depts.X.scoring.benchmarks.revenue=2000;DB.settings.depts.X.minVisits=4;invalidateMetricsCache({settings:true})", c);
   const changed = plain(vm.runInContext("computeMetrics('d0','2026-03')", c));

@@ -928,7 +928,7 @@ function renderDepartmentNow() {
     return `<td class="num">${bold ? `<b>${value}</b>` : value}</td>`;
   }).join("");
   html += `<div class="card"><h2>Итоги профилей внутри отделения за ${monthLabel(mk)} <span class="spacer"></span>${copyBtn("copyTable", "tblDepartmentSpecs")}</h2>
-    <p class="small muted" style="margin-top:0">Пациенты объединяются по ID, а при его отсутствии — по нормализованному ФИО. Каждый пациент входит ровно в одну из четырёх групп. Если у разных врачей группы отличаются, приоритет: активные лояльные, лояльные спящие, новые в риске, потерянные. Пустая ячейка означает неполные данные или разные окна баз; ноль не подставляется.</p>
+    <p class="small muted" style="margin-top:0">Средний чек рассчитывается по врачам с данными о выручке и пациентах. Пациенты объединяются по ID, а при его отсутствии — по нормализованному ФИО. Каждый пациент входит ровно в одну из четырёх групп. Если у разных врачей группы отличаются, приоритет: активные лояльные, лояльные спящие, новые в риске, потерянные. Пустая ячейка означает неполные данные или разные окна баз.</p>
     <div class="department-profiles-scroll"><table class="data department-profiles-table" id="tblDepartmentSpecs">
     <colgroup><col class="department-profile-name-col">${profileColumns.map(([, , cls = "department-profile-value-col"]) => `<col class="${cls}">`).join("")}</colgroup>
     <thead><tr><th scope="col">Профиль</th>${profileColumns.map(([heading]) => `<th scope="col" class="num">${heading}</th>`).join("")}</tr></thead><tbody>
@@ -948,6 +948,7 @@ function renderDepartmentNow() {
   html += "</table></div></div>";
 
   document.getElementById("departmentBody").innerHTML = html;
+  document.getElementById("btnDepartmentPrimaryXlsx")?.addEventListener("click", () => exportDepartmentPrimaryXlsx(primaryActivity, mk, scope));
   renderDepartmentCharts(history, defs);
   if (primaryActivity.primaryChart) renderSpecializationTrend(primaryActivity.primaryChart);
 }
@@ -978,8 +979,11 @@ function departmentPrimaryPatientsView(mk, departmentFilter = UI.departmentFilte
   const history = months.map(month => {
     const entry = specializationActivityMonth(month, "all", "all", departmentDoctorIds(month, departmentFilter), []);
     if (!entry || entry.primary.covered === entry.ids.length) return entry;
-    return { ...entry, primary: { ...entry.primary, total: null, frequent: null, share: null,
-      sourceCounts: entry.primary.sourceCounts.map(() => null), anchorRepeatCount: null } };
+    const primary = entry.primary;
+    const byDoctor = Object.fromEntries(entry.ids.map(id => [id, primary.byDoctor[id] ?? 0]));
+    return { ...entry, primary: { ...primary, byDoctor, total: primary.total ?? 0,
+      frequent: primary.covered ? primary.frequent : 0, sourceCounts: primary.sourceCounts.map(count => count ?? 0),
+      anchorRepeatCount: primary.anchorRepeatCount ?? 0 } };
   });
   const primaryChart = mobilePublicationChart("department-primary", "Первичные пациенты по месяцам", "line", months.map(monthLabel), [
     { label: "Первичные пациенты", color: "#2563eb", values: history.map(entry => entry?.primary.total ?? null) },
@@ -990,21 +994,59 @@ function departmentPrimaryPatientsView(mk, departmentFilter = UI.departmentFilte
     totalLabel: departmentFilter === "all" ? "Итого по всем отделениям" : "Итого по отделению" };
 }
 
+function departmentPrimaryRows(activity) {
+  const { ids, primary } = activity.current;
+  return [...ids.map(id => [doctorName(id), primary.byDoctor[id]]), [activity.totalLabel, primary.total]];
+}
+
 function departmentPrimaryPatientsHtml(activity, mk, scopeLabel) {
   const current = activity.current;
   if (!current) return "";
   const primary = current.primary;
   const presentation = globalThis.klinvektReportPresentation;
-  const totalLabel = activity.totalLabel;
-  const counts = current.ids.map(id => [doctorName(id), fmtNum(primary.byDoctor[id])]);
-  counts.push([totalLabel, fmtNum(primary.total)]);
+  const counts = departmentPrimaryRows(activity).map(([name, count]) => [name, fmtNum(count)]);
   return `<section class="card" data-department-primary aria-label="Первичные пациенты отделения">
-    <h2>Первичные пациенты <span class="small muted">· ${esc(scopeLabel)} · ${monthLabel(mk)}</span><span class="spacer"></span>${copyBtn("copyTable", "tblDepartmentPrimary")}</h2>
-    ${primary.covered < current.ids.length ? `<p class="notice blue">Данные есть у ${primary.covered} из ${current.ids.length} врачей. Для общего итога и источников нужны корректные месячные отчёты «Пациенты по врачам» по всем врачам выбранного отделения. Пропуски показаны как «—».</p>` : ""}
-    ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { tableId: "tblDepartmentPrimary", totalLabel, anchorRepeatCount: primary.anchorRepeatCount })}
+    <h2>Первичные пациенты <span class="small muted">· ${esc(scopeLabel)} · ${monthLabel(mk)}</span><span class="spacer"></span><button type="button" class="btn mini no-print" id="btnDepartmentPrimaryXlsx">Выгрузить Excel</button>${copyBtn("copyTable", "tblDepartmentPrimary")}</h2>
+    ${primary.covered < current.ids.length ? `<p class="notice blue">Данные есть у ${primary.covered} из ${current.ids.length} врачей. Врачи без корректного месячного отчёта «Пациенты по врачам» учтены с нулём.</p>` : ""}
+    ${presentation.specializationPrimarySummaryHtml(counts, primary.sourceCounts, { tableId: "tblDepartmentPrimary", totalLabel: activity.totalLabel, anchorRepeatCount: primary.anchorRepeatCount, showZeroCounts: true })}
     ${activity.primaryChart ? specializationTrendHtml(activity.primaryChart) : '<p class="small muted">Для графика нужны сопоставимые месячные отчёты «Пациенты по врачам».</p>'}
-    ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE} 4+ — первичные пациенты, посетившие врачей этой группы больше трёх раз за тот же месяц.</p><p>Состав врачей определяется отдельно для каждого месяца с учётом выбранного отделения. Отсутствующие месяцы и неполные данные не считаются нулём.</p>`)}
+    ${presentation.reportHelpHtml(`<p>${SPECIALIZATION_PRIMARY_NOTE} 4+ — первичные пациенты, посетившие врачей этой группы больше трёх раз за тот же месяц.</p><p>Состав врачей определяется отдельно для каждого месяца с учётом выбранного отделения. На графике месяцы без данных по отделению остаются пустыми.</p>`)}
   </section>`;
+}
+
+async function exportDepartmentPrimaryXlsx(activity, mk, scopeLabel) {
+  if (!activity.current) return;
+  let batch = null;
+  try {
+    loadBundledLibrary("lib-xlsx", "XLSX");
+    const { primary } = activity.current;
+    const presentation = globalThis.klinvektReportPresentation;
+    const workbook = XLSX.utils.book_new();
+    const append = (name, header, rows) => {
+      const sheet = XLSX.utils.aoa_to_sheet([[scopeLabel, monthLabel(mk)], header, ...rows]);
+      sheet["!cols"] = [{ wch: 46 }, { wch: 20 }];
+      XLSX.utils.book_append_sheet(workbook, sheet, name);
+    };
+    append("По специалистам", ["Специалист", "Первичных"], departmentPrimaryRows(activity));
+    const sources = presentation.specializationPrimarySourceGroups().map(({ label }, index) =>
+      [label, primary.sourceCounts[presentation.specializationSourceOrder[index]]]);
+    append("Источники", ["Источник", "Первичных"], [...sources, ["Итого", primary.total]]);
+    const safeScope = scopeLabel.replace(/[<>:"/\\|?*\u0000-\u001f]/g, "_").slice(0, 100);
+    const fileName = `Первичные пациенты_${mk}_${safeScope}.xlsx`;
+    if (DESKTOP_API) {
+      const bytes = XLSX.write(workbook, { bookType: "xlsx", type: "array" });
+      batch = await DESKTOP_API.beginExport({ month: mk, kind: "department-primary", requestedFiles: 1 });
+      await DESKTOP_API.writeExportFile({ token: batch.token, fileName, bytes: new Uint8Array(bytes) });
+      const result = await DESKTOP_API.finishExport({ token: batch.token, failures: [] });
+      toast(`Таблица сохранена: ${result.outputDir}`);
+      return;
+    }
+    XLSX.writeFile(workbook, fileName);
+    toast(`Файл ${fileName} скачан`);
+  } catch (error) {
+    if (batch) await DESKTOP_API.abortExport(batch.token).catch(() => {});
+    toast("Не удалось выгрузить первичных пациентов: " + error.message, true);
+  }
 }
 
 function doctorAverageScoreToMonth(docId, mk) {

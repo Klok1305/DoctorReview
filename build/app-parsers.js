@@ -171,13 +171,17 @@ function parseVyrabotka(rows, info, ws) {
 
   const readSums = r => {
     if (juneFmt) {
+      const services = parseRuNumber(r[cols.sUsl]), goods = parseRuNumber(r[cols.sTov]);
+      const referredServices = parseRuNumber(r[cols.sUslRef]), referredGoods = parseRuNumber(r[cols.sTovRef]);
       return {
-        sOwn: (parseRuNumber(r[cols.sUsl]) || 0) + (parseRuNumber(r[cols.sTov]) || 0),
-        sRef: (parseRuNumber(r[cols.sUslRef]) || 0) + (parseRuNumber(r[cols.sTovRef]) || 0),
-        goods: (parseRuNumber(r[cols.sTov]) || 0) > 0 || (parseRuNumber(r[cols.sTovRef]) || 0) > 0,
+        sOwn: (services || 0) + (goods || 0),
+        sRef: (referredServices || 0) + (referredGoods || 0),
+        goods: goods > 0 || referredGoods > 0,
+        revenueMissing: ![services, goods, referredServices, referredGoods].some(Number.isFinite),
       };
     }
-    return { sOwn: parseRuNumber(r[cols.sum]) || 0, sRef: 0, goods: false };
+    const sum = parseRuNumber(r[cols.sum]);
+    return { sOwn: sum || 0, sRef: 0, goods: false, revenueMissing: !Number.isFinite(sum) };
   };
 
   let result = null, checked = false;
@@ -239,6 +243,7 @@ function buildItemsApril(data, cols, nomenCol, info, readSums) {
         n: nomen, q: q || 0,
         sOwn: isRefForm ? 0 : sums.sOwn,
         sRef: (isRefForm ? sums.sOwn : 0) + sums.sRef,
+        ...(sums.revenueMissing ? { revenueMissing: true } : {}),
         goods: sums.goods || sectionGoods,
       });
       continue;
@@ -286,6 +291,7 @@ function buildItemsJune(data, cols, readSums, info, getLv) {
           n: row.a, q: q || 0,
           sOwn: isRefForm ? 0 : sums.sOwn,
           sRef: (isRefForm ? sums.sOwn : 0) + sums.sRef,
+          ...(sums.revenueMissing ? { revenueMissing: true } : {}),
           goods: sums.goods,
         });
       } else if (lv < maxLv) {
@@ -312,6 +318,7 @@ function buildItemsJune(data, cols, readSums, info, getLv) {
         cat, n: a, q: q || 0,
         sOwn: isRefForm ? 0 : sums.sOwn,
         sRef: (isRefForm ? sums.sOwn : 0) + sums.sRef,
+        ...(sums.revenueMissing ? { revenueMissing: true } : {}),
         goods: sums.goods,
       });
       continue;
